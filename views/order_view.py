@@ -1190,6 +1190,17 @@ def render_product_order_tabs():
 
                     for idx, row in iterator:
                         row_id = idx + 2
+                        # 💡 row_sigはこの行の内容のハッシュ。業務担当が入力欄にコメント等を入力したまま、
+                        #    承認取り消し→再承認（内容の上書き）や転記取り消しが行われるとrow_idは使い回されるため、
+                        #    keyがrow_idだけだと前回入力したコメント・差戻し理由や古い表示内容、重複転記確認の
+                        #    保留状態（古い転記内容）が残り続ける不具合があった（ルート変更・TAB1で先に対応済みの手法）。
+                        #    内容が変わるたびにrow_sigも変わるので、keyに含めることで最新の内容で初期化される。
+                        row_sig = hashlib.md5(
+                            "|".join(
+                                "" if pd.isna(row.iloc[i]) else str(row.iloc[i])
+                                for i in range(len(row))
+                            ).encode("utf-8")
+                        ).hexdigest()[:8]
                         timestamp = str(row.iloc[0]) if pd.notna(row.iloc[0]) else ""
                         cust_code = str(row.iloc[2]) if pd.notna(row.iloc[2]) else ""
                         cust_name = str(row.iloc[3]) if pd.notna(row.iloc[3]) else ""
@@ -1203,19 +1214,19 @@ def render_product_order_tabs():
                             st.write("**📋 申請内容**")
 
                             o1_c1, o1_c2, o1_c3 = st.columns(3)
-                            o1_c1.text_input("顧客コード", value=str(row.iloc[2]) if pd.notna(row.iloc[2]) else "", disabled=True, key=f"v_ccode_{row_id}")
-                            o1_c2.text_input("顧客名", value=str(row.iloc[3]) if pd.notna(row.iloc[3]) else "", disabled=True, key=f"v_cname_{row_id}")
-                            o1_c3.text_input("加盟店コード", value=str(row.iloc[5]) if pd.notna(row.iloc[5]) else "", disabled=True, key=f"v_scode_{row_id}")
+                            o1_c1.text_input("顧客コード", value=str(row.iloc[2]) if pd.notna(row.iloc[2]) else "", disabled=True, key=f"v_ccode_{row_id}_{row_sig}")
+                            o1_c2.text_input("顧客名", value=str(row.iloc[3]) if pd.notna(row.iloc[3]) else "", disabled=True, key=f"v_cname_{row_id}_{row_sig}")
+                            o1_c3.text_input("加盟店コード", value=str(row.iloc[5]) if pd.notna(row.iloc[5]) else "", disabled=True, key=f"v_scode_{row_id}_{row_sig}")
 
                             o2_c1, o2_c2, o2_c3 = st.columns(3)
-                            o2_c1.text_input("加盟店名", value=str(row.iloc[4]) if pd.notna(row.iloc[4]) else "", disabled=True, key=f"v_sname_{row_id}")
-                            o2_c2.text_input("ルートコード", value=str(row.iloc[7]) if pd.notna(row.iloc[7]) else "", disabled=True, key=f"v_rcode_{row_id}")
-                            o2_c3.text_input("納品日", value=str(row.iloc[6]) if pd.notna(row.iloc[6]) else "", disabled=True, key=f"v_ddate_{row_id}")
+                            o2_c1.text_input("加盟店名", value=str(row.iloc[4]) if pd.notna(row.iloc[4]) else "", disabled=True, key=f"v_sname_{row_id}_{row_sig}")
+                            o2_c2.text_input("ルートコード", value=str(row.iloc[7]) if pd.notna(row.iloc[7]) else "", disabled=True, key=f"v_rcode_{row_id}_{row_sig}")
+                            o2_c3.text_input("納品日", value=str(row.iloc[6]) if pd.notna(row.iloc[6]) else "", disabled=True, key=f"v_ddate_{row_id}_{row_sig}")
 
                             o3_c1, o3_c2, o3_c3 = st.columns(3)
-                            o3_c1.text_input("納品者", value=str(row.iloc[8]) if pd.notna(row.iloc[8]) else "", disabled=True, key=f"v_dperson_{row_id}")
-                            o3_c2.text_input("申請者名", value=str(row.iloc[1]) if pd.notna(row.iloc[1]) else "", disabled=True, key=f"v_app_{row_id}")
-                            o3_c3.text_input("承認者", value=mgr_name, disabled=True, key=f"v_mgr_{row_id}")
+                            o3_c1.text_input("納品者", value=str(row.iloc[8]) if pd.notna(row.iloc[8]) else "", disabled=True, key=f"v_dperson_{row_id}_{row_sig}")
+                            o3_c2.text_input("申請者名", value=str(row.iloc[1]) if pd.notna(row.iloc[1]) else "", disabled=True, key=f"v_app_{row_id}_{row_sig}")
+                            o3_c3.text_input("承認者", value=mgr_name, disabled=True, key=f"v_mgr_{row_id}_{row_sig}")
 
                             st.write("---")
                             st.write("**📦 発注商品**")
@@ -1228,29 +1239,29 @@ def render_product_order_tabs():
                                     flg_val = str(row.iloc[base_idx+3]) if base_idx+3 < len(row) and pd.notna(row.iloc[base_idx+3]) else ""
                                     
                                     c1, c2, c3, c4 = st.columns([3, 2, 2, 2])
-                                    c1.text_input(f"商品コード {i+1}", value=p_val, disabled=True, key=f"v_p_{row_id}_{i}")
-                                    c2.text_input(f"数量 {i+1}", value=q_val, disabled=True, key=f"v_q_{row_id}_{i}")
-                                    c3.text_input(f"単価 {i+1}", value=pr_val, disabled=True, key=f"v_pr_{row_id}_{i}")
-                                    c4.text_input(f"伝票出力 {i+1}", value=flg_val, disabled=True, key=f"v_flg_{row_id}_{i}")
+                                    c1.text_input(f"商品コード {i+1}", value=p_val, disabled=True, key=f"v_p_{row_id}_{i}_{row_sig}")
+                                    c2.text_input(f"数量 {i+1}", value=q_val, disabled=True, key=f"v_q_{row_id}_{i}_{row_sig}")
+                                    c3.text_input(f"単価 {i+1}", value=pr_val, disabled=True, key=f"v_pr_{row_id}_{i}_{row_sig}")
+                                    c4.text_input(f"伝票出力 {i+1}", value=flg_val, disabled=True, key=f"v_flg_{row_id}_{i}_{row_sig}")
 
                             app_com_val = str(row.iloc[29]) if len(row) > 29 and pd.notna(row.iloc[29]) else ""
                             if app_com_val.strip():
-                                st.text_area("申請者コメント", value=app_com_val, disabled=True, key=f"v_com_{row_id}")
+                                st.text_area("申請者コメント", value=app_com_val, disabled=True, key=f"v_com_{row_id}_{row_sig}")
 
                             render_duplicate_transfer_guard(
-                                f"ord_dup_pending_{row_id}", row, row_id, ORDER_CHECK_COL,
+                                f"ord_dup_pending_{row_id}_{row_sig}", row, row_id, ORDER_CHECK_COL,
                                 TARGET_SHEET_URL, "APPROVE_MAINTENANCE",
                                 dest_sheet_url=DEST_SHEET_URL, update_check_action="UPDATE_MAINTENANCE_CHECK",
                             )
 
-                            with st.form(key=f"transfer_form_{row_id}"):
+                            with st.form(key=f"transfer_form_{row_id}_{row_sig}"):
                                 st.form_submit_button("（Enterキー無効化用）", disabled=True, use_container_width=True)
 
                                 staff_comment_val = st.text_area(
-                                    "💬 申請者への連絡コメント（任意・差戻しにはなりません）", key=f"staff_comment_{row_id}",
+                                    "💬 申請者への連絡コメント（任意・差戻しにはなりません）", key=f"staff_comment_{row_id}_{row_sig}",
                                     placeholder="転記時に申請者へ伝えたい連絡事項があれば入力してください",
                                 )
-                                op_reject_reason = st.text_input("⚠️ 差戻し理由（※業務側で不備がある場合のみ入力）", key=f"op_rej_reason_{row_id}")
+                                op_reject_reason = st.text_input("⚠️ 差戻し理由（※業務側で不備がある場合のみ入力）", key=f"op_rej_reason_{row_id}_{row_sig}")
 
                                 col_trans, col_rej = st.columns(2)
                                 btn_transfer = col_trans.form_submit_button("📋 別シートへ出力・転記", type="primary", use_container_width=True)
@@ -1277,11 +1288,11 @@ def render_product_order_tabs():
                                     transfer_row = clean_base_row + [action_time, op_user, ""]
 
                                     if is_already_transferred(DEST_SHEET_CSV, ORDER_CHECK_COL, cust_code, timestamp):
-                                        st.session_state[f"ord_dup_pending_{row_id}"] = True
-                                        st.session_state[f"ord_dup_pending_{row_id}_destrow"] = find_already_transferred_row_id(
+                                        st.session_state[f"ord_dup_pending_{row_id}_{row_sig}"] = True
+                                        st.session_state[f"ord_dup_pending_{row_id}_{row_sig}_destrow"] = find_already_transferred_row_id(
                                             DEST_SHEET_CSV, ORDER_CHECK_COL, cust_code, timestamp
                                         )
-                                        st.session_state[f"ord_dup_pending_{row_id}_transferrow"] = transfer_row
+                                        st.session_state[f"ord_dup_pending_{row_id}_{row_sig}_transferrow"] = transfer_row
                                         st.rerun()
                                     else:
                                         payload = {

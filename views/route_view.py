@@ -927,7 +927,7 @@ def render_route_change_tabs():
                                     st.text_input("連絡担当者", value=contact_val, disabled=True, key=f"rt_v_contact_{row_id}_{row_sig}")
 
                             render_duplicate_transfer_guard(
-                                f"rt_dup_pending_{row_id}", row, row_id, ROUTE_COL,
+                                f"rt_dup_pending_{row_id}_{row_sig}", row, row_id, ROUTE_COL,
                                 ROUTE_TARGET_SHEET_URL, "APPROVE_ROUTE_CHANGE",
                                 dest_sheet_url=ROUTE_DEST_SHEET_URL, update_check_action="UPDATE_ROUTE_CHECK",
                             )
@@ -966,11 +966,11 @@ def render_route_change_tabs():
                                     transfer_row = clean_base_row + [action_time, op_user]
 
                                     if is_already_transferred(ROUTE_DEST_SHEET_CSV, ROUTE_COL, _v("cust_code"), _v("timestamp")):
-                                        st.session_state[f"rt_dup_pending_{row_id}"] = True
-                                        st.session_state[f"rt_dup_pending_{row_id}_destrow"] = find_already_transferred_row_id(
+                                        st.session_state[f"rt_dup_pending_{row_id}_{row_sig}"] = True
+                                        st.session_state[f"rt_dup_pending_{row_id}_{row_sig}_destrow"] = find_already_transferred_row_id(
                                             ROUTE_DEST_SHEET_CSV, ROUTE_COL, _v("cust_code"), _v("timestamp")
                                         )
-                                        st.session_state[f"rt_dup_pending_{row_id}_transferrow"] = transfer_row
+                                        st.session_state[f"rt_dup_pending_{row_id}_{row_sig}_transferrow"] = transfer_row
                                         st.rerun()
                                     else:
                                         payload = {

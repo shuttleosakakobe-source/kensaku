@@ -684,6 +684,17 @@ def render_period_stop_tabs():
 
                     for idx, row in approved_df.iloc[::-1].iterrows():
                         row_id = idx + 2
+                        # 💡 row_sigはこの行の内容のハッシュ。業務担当が入力欄にコメント等を入力したまま、
+                        #    承認取り消し→再承認（内容の上書き）や転記取り消しが行われるとrow_idは使い回されるため、
+                        #    keyがrow_idだけだと前回入力したコメント・差戻し理由や古い表示内容、重複転記確認の
+                        #    保留状態（古い転記内容）が残り続ける不具合があった（ルート変更・TAB1で先に対応済みの手法）。
+                        #    内容が変わるたびにrow_sigも変わるので、keyに含めることで最新の内容で初期化される。
+                        row_sig = hashlib.md5(
+                            "|".join(
+                                "" if pd.isna(row.iloc[i]) else str(row.iloc[i])
+                                for i in range(len(row))
+                            ).encode("utf-8")
+                        ).hexdigest()[:8]
 
                         def _v(col_key, r=row):
                             i = PS_COL[col_key]
@@ -696,17 +707,17 @@ def render_period_stop_tabs():
                             st.write("**📋 申請内容**")
 
                             o1_c1, o1_c2, o1_c3 = st.columns(3)
-                            o1_c1.text_input("顧客コード", value=_v("cust_code"), disabled=True, key=f"ps_v_ccode_{row_id}")
-                            o1_c2.text_input("顧客名", value=_v("cust_name"), disabled=True, key=f"ps_v_cname_{row_id}")
-                            o1_c3.text_input("加盟店コード", value=_v("store_code"), disabled=True, key=f"ps_v_scode_{row_id}")
+                            o1_c1.text_input("顧客コード", value=_v("cust_code"), disabled=True, key=f"ps_v_ccode_{row_id}_{row_sig}")
+                            o1_c2.text_input("顧客名", value=_v("cust_name"), disabled=True, key=f"ps_v_cname_{row_id}_{row_sig}")
+                            o1_c3.text_input("加盟店コード", value=_v("store_code"), disabled=True, key=f"ps_v_scode_{row_id}_{row_sig}")
 
                             o2_c1, o2_c2 = st.columns(2)
-                            o2_c1.text_input("加盟店", value=_v("store_name"), disabled=True, key=f"ps_v_sname_{row_id}")
-                            o2_c2.text_input("担当者", value=_v("applicant"), disabled=True, key=f"ps_v_app_{row_id}")
+                            o2_c1.text_input("加盟店", value=_v("store_name"), disabled=True, key=f"ps_v_sname_{row_id}_{row_sig}")
+                            o2_c2.text_input("担当者", value=_v("applicant"), disabled=True, key=f"ps_v_app_{row_id}_{row_sig}")
 
                             o3_c1, o3_c2 = st.columns(2)
-                            o3_c1.text_area("ストップ日", value=_v("stop_dates"), disabled=True, key=f"ps_v_stop_dates_{row_id}")
-                            o3_c2.text_input("次回訪問日", value=_v("next_visit_date"), disabled=True, key=f"ps_v_next_visit_{row_id}")
+                            o3_c1.text_area("ストップ日", value=_v("stop_dates"), disabled=True, key=f"ps_v_stop_dates_{row_id}_{row_sig}")
+                            o3_c2.text_input("次回訪問日", value=_v("next_visit_date"), disabled=True, key=f"ps_v_next_visit_{row_id}_{row_sig}")
 
                             reason_val = _v("reason")
                             contact_val = _v("contact_person")
@@ -714,26 +725,26 @@ def render_period_stop_tabs():
                             if reason_val.strip() or contact_val.strip() or comment_val.strip():
                                 st.write("---")
                                 if reason_val.strip():
-                                    st.text_input("理由", value=reason_val, disabled=True, key=f"ps_v_reason_{row_id}")
+                                    st.text_input("理由", value=reason_val, disabled=True, key=f"ps_v_reason_{row_id}_{row_sig}")
                                 if contact_val.strip():
-                                    st.text_input("連絡担当者様", value=contact_val, disabled=True, key=f"ps_v_contact_{row_id}")
+                                    st.text_input("連絡担当者様", value=contact_val, disabled=True, key=f"ps_v_contact_{row_id}_{row_sig}")
                                 if comment_val.strip():
-                                    st.text_area("特記事項", value=comment_val, disabled=True, key=f"ps_v_comment_{row_id}")
+                                    st.text_area("特記事項", value=comment_val, disabled=True, key=f"ps_v_comment_{row_id}_{row_sig}")
 
                             render_duplicate_transfer_guard(
-                                f"ps_dup_pending_{row_id}", row, row_id, PS_COL,
+                                f"ps_dup_pending_{row_id}_{row_sig}", row, row_id, PS_COL,
                                 PS_TARGET_SHEET_URL, "APPROVE_PERIOD_STOP_CHANGE",
                                 dest_sheet_url=PS_DEST_SHEET_URL, update_check_action="UPDATE_PERIOD_STOP_CHECK",
                             )
 
-                            with st.form(key=f"ps_transfer_form_{row_id}"):
+                            with st.form(key=f"ps_transfer_form_{row_id}_{row_sig}"):
                                 st.form_submit_button("（Enterキー無効化用）", disabled=True, use_container_width=True)
 
                                 staff_comment_val = st.text_area(
-                                    "💬 申請者への連絡コメント（任意・差戻しにはなりません）", key=f"ps_staff_comment_{row_id}",
+                                    "💬 申請者への連絡コメント（任意・差戻しにはなりません）", key=f"ps_staff_comment_{row_id}_{row_sig}",
                                     placeholder="転記時に申請者へ伝えたい連絡事項があれば入力してください",
                                 )
-                                op_reject_reason = st.text_input("⚠️ 差戻し理由（※業務側で不備がある場合のみ入力）", key=f"ps_op_rej_reason_{row_id}")
+                                op_reject_reason = st.text_input("⚠️ 差戻し理由（※業務側で不備がある場合のみ入力）", key=f"ps_op_rej_reason_{row_id}_{row_sig}")
 
                                 col_trans, col_rej = st.columns(2)
                                 btn_transfer = col_trans.form_submit_button("📋 別シートへ出力・転記", type="primary", use_container_width=True)
@@ -760,11 +771,11 @@ def render_period_stop_tabs():
                                     transfer_row = clean_base_row + [action_time, op_user]
 
                                     if is_already_transferred(PS_DEST_SHEET_CSV, PS_COL, _v("cust_code"), _v("timestamp")):
-                                        st.session_state[f"ps_dup_pending_{row_id}"] = True
-                                        st.session_state[f"ps_dup_pending_{row_id}_destrow"] = find_already_transferred_row_id(
+                                        st.session_state[f"ps_dup_pending_{row_id}_{row_sig}"] = True
+                                        st.session_state[f"ps_dup_pending_{row_id}_{row_sig}_destrow"] = find_already_transferred_row_id(
                                             PS_DEST_SHEET_CSV, PS_COL, _v("cust_code"), _v("timestamp")
                                         )
-                                        st.session_state[f"ps_dup_pending_{row_id}_transferrow"] = transfer_row
+                                        st.session_state[f"ps_dup_pending_{row_id}_{row_sig}_transferrow"] = transfer_row
                                         st.rerun()
                                     else:
                                         payload = {
