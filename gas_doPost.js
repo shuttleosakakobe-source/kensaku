@@ -21,6 +21,54 @@ function getSheetFromUrl(url) {
   return ss.getSheets()[0];
 }
 
+/**
+ * 💡 行ズレ防止ガード
+ * アプリはgviz CSVでシートを読み、「CSV上の位置＋2」を行番号として送ってくる。
+ * ところがgviz CSVは、手動で閉じた（非表示にした）行やフィルタで隠れた行を
+ * 飛ばして出力するため、シート上で行が隠れているとアプリ側の行番号が実際より
+ * 上にずれ、関係ない別の行を上書きしてしまう（単発ルート変更で実際に発生）。
+ * 書き込む前に、指定行のA列（タイムスタンプ）が送られてきた行のA列と一致するか
+ * 確認し、一致しなければシート全体から一致する行を探してそちらに書き込む。
+ * 見つからない・特定できない場合はエラーにして、何も書き込まない。
+ * expectedTs が空（古い呼び出し等）の場合は従来どおり rowIndex をそのまま使う。
+ */
+function _cellText(v) {
+  // 表示形式の違い（"08:05:09" と "8:05:09"、"2026/12/09" と "2026/12/9"、余分な空白）で
+  // 同じ値が不一致にならないよう、前ゼロと空白の連続を正規化して比較する
+  return String(v === null || v === undefined ? "" : v)
+    .replace(/\s+/g, " ")
+    .replace(/(^|[^0-9])0+(?=[0-9])/g, "$1")
+    .trim();
+}
+
+function resolveRowIndex(sheet, rowIndex, expectedTs, expectedCode) {
+  var ts = _cellText(expectedTs);
+  if (!ts) return rowIndex;
+  var lastRow = sheet.getLastRow();
+  if (rowIndex >= 2 && rowIndex <= lastRow) {
+    var cur = sheet.getRange(rowIndex, 1, 1, 3).getDisplayValues()[0];
+    if (_cellText(cur[0]) === ts) return rowIndex;
+  }
+  if (lastRow < 2) {
+    throw new Error("書き込み先の行が見つかりません（行番号 " + rowIndex + "）。シートで行を閉じたりフィルタをかけたりしていないか確認してください。");
+  }
+  var all = sheet.getRange(2, 1, lastRow - 1, 3).getDisplayValues();
+  var hits = [];
+  for (var i = 0; i < all.length; i++) {
+    if (_cellText(all[i][0]) === ts) hits.push(i + 2);
+  }
+  if (hits.length > 1 && _cellText(expectedCode)) {
+    var code = _cellText(expectedCode);
+    var narrowed = [];
+    for (var j = 0; j < hits.length; j++) {
+      if (_cellText(all[hits[j] - 2][2]) === code) narrowed.push(hits[j]);
+    }
+    hits = narrowed;
+  }
+  if (hits.length === 1) return hits[0];
+  throw new Error("書き込み先の行を特定できませんでした（タイムスタンプ " + ts + "、該当 " + hits.length + " 件）。シートで行を閉じたりフィルタをかけたりしていないか確認し、画面を更新してからやり直してください。");
+}
+
 function doPost(e) {
   try {
     var data = JSON.parse(e.postData.contents);
@@ -50,7 +98,7 @@ function doPost(e) {
       if (action === "SUBMIT_MAINTENANCE" || action === "SUBMIT_ROUTE_CHANGE" || action === "SUBMIT_CONTRACT_CHANGE" || action === "SUBMIT_SPOT_ROUTE_CHANGE" || action === "SUBMIT_DELIVERY_QTY_CHANGE" || action === "SUBMIT_CUSTOMER_BALANCE_CHANGE" || action === "SUBMIT_PERIOD_STOP_CHANGE" || action === "SUBMIT_OTHER_MAINTENANCE_CHANGE" || action === "SUBMIT_CANCEL_CHANGE") {
         sheet.appendRow(data.full_row);
       } else {
-        var rowIndex = data.row_index;
+        var rowIndex = resolveRowIndex(sheet, data.row_index, data.updated_row[0], data.match_cust_code);
         var range = sheet.getRange(rowIndex, 1, 1, data.updated_row.length);
         range.setValues([data.updated_row]);
       }
@@ -65,7 +113,8 @@ function doPost(e) {
     } else if (action === "TRANSFER_TO_OPERATOR" || action === "TRANSFER_ROUTE_TO_OPERATOR" || action === "TRANSFER_CONTRACT_CHANGE_TO_OPERATOR" || action === "TRANSFER_SPOT_ROUTE_TO_OPERATOR" || action === "TRANSFER_DELIVERY_QTY_TO_OPERATOR" || action === "TRANSFER_CUSTOMER_BALANCE_TO_OPERATOR" || action === "TRANSFER_PERIOD_STOP_TO_OPERATOR" || action === "TRANSFER_OTHER_MAINTENANCE_TO_OPERATOR" || action === "TRANSFER_CANCEL_TO_OPERATOR") {
       var targetUrl = data.target_sheet_url || "https://docs.google.com/spreadsheets/d/1Fwdtp6ZLvbg3_ksslQgHPcL0CENZ4JXjZ2cInvWlhXo/edit?gid=0#gid=0";
       var sheet = getSheetFromUrl(targetUrl);
-      var rowIndex = data.row_index;
+      var transferRow = data.transfer_row || [];
+      var rowIndex = resolveRowIndex(sheet, data.row_index, transferRow[0], transferRow[2]);
       var statusCol = data.status_col || 31;
       sheet.getRange(rowIndex, statusCol).setValue("業務転記済");
 
@@ -84,8 +133,8 @@ function doPost(e) {
       var destUrl = data.target_sheet_url || "https://docs.google.com/spreadsheets/d/1iiiCnlP0_wLgIJ092qiorb-Dj4O1GwNt_J9z92VXQNI/edit?gid=0#gid=0";
       var destSheet = getSheetFromUrl(destUrl);
 
-      var rowIndex = data.row_index;
       var updatedRow = data.updated_row;
+      var rowIndex = resolveRowIndex(destSheet, data.row_index, updatedRow[0], updatedRow[2]);
 
       var range = destSheet.getRange(rowIndex, 1, 1, updatedRow.length);
       range.setValues([updatedRow]);
@@ -155,9 +204,15 @@ function doPost(e) {
       var printCol = data.print_col || 38;
       var printTime = data.print_time || Utilities.formatDate(new Date(), "JST", "yyyy/MM/dd HH:mm:ss");
       var rowIndices = data.row_indices || [];
+      var rowKeys = data.row_keys || [];
 
+      // 💡 先に全行の書き込み先を確定させ、1件でも特定できなければ何も書かずにエラーにする
+      var resolved = [];
       for (var r = 0; r < rowIndices.length; r++) {
-        sheet.getRange(rowIndices[r], printCol).setValue(printTime);
+        resolved.push(resolveRowIndex(sheet, rowIndices[r], rowKeys[r], ""));
+      }
+      for (var r3 = 0; r3 < resolved.length; r3++) {
+        sheet.getRange(resolved[r3], printCol).setValue(printTime);
       }
 
       return ContentService.createTextOutput(JSON.stringify({"status": "success"})).setMimeType(ContentService.MimeType.JSON);
@@ -197,7 +252,7 @@ function doPost(e) {
 
     } else if (action === "CONFIRM_STAFF_COMMENT") {
       var sheet = getSheetFromUrl(data.target_sheet_url);
-      var rowIndex = data.row_index;
+      var rowIndex = resolveRowIndex(sheet, data.row_index, data.row_key, data.cust_code);
       sheet.getRange(rowIndex, 8).setValue("確認済み");
       sheet.getRange(rowIndex, 9).setValue(data.confirmed_time);
       return ContentService.createTextOutput(JSON.stringify({"status": "success"})).setMimeType(ContentService.MimeType.JSON);

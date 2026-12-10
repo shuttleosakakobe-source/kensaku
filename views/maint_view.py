@@ -280,7 +280,7 @@ def maintenance_admin_screen():
                     st.caption(f"記入者: {_c['staff_name']}")
                     st.write(_c["comment"])
                     if st.button("✅ 確認しました", key=f"confirm_staff_comment_{_c['row_index']}"):
-                        _confirm_res = confirm_staff_comment(_c["row_index"])
+                        _confirm_res = confirm_staff_comment(_c["row_index"], _c.get("timestamp", ""), _c.get("cust_code", ""))
                         if _confirm_res.get("status") == "success":
                             st.toast("確認しました！", icon="✅")
                             time.sleep(1)

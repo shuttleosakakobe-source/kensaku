@@ -368,13 +368,17 @@ def get_unconfirmed_staff_comments(user_name):
     return results
 
 
-def confirm_staff_comment(row_index):
-    """業務担当からの連絡コメントを「確認済み」にする。"""
+def confirm_staff_comment(row_index, row_key="", cust_code=""):
+    """業務担当からの連絡コメントを「確認済み」にする。
+    💡 row_key（A列のタイムスタンプ）・cust_code も送り、GAS側でシートの非表示行・
+    フィルタによる行ズレを検出・補正できるようにする。"""
     now_str = datetime.now(JST).strftime("%Y/%m/%d %H:%M:%S")
     return post_to_gas({
         "action": "CONFIRM_STAFF_COMMENT",
         "target_sheet_url": STAFF_COMMENT_SHEET_URL,
         "row_index": row_index,
+        "row_key": row_key,
+        "cust_code": cust_code,
         "confirmed_time": now_str,
     })
 
@@ -604,7 +608,7 @@ def render_top_rejection_alerts(mode_defs, pending_modes):
                     st.caption(f"{_c['staff_name']}より")
                     st.write(_c["comment"])
                     if st.button("✅ 確認しました", key=f"confirm_mgr_rejection_{_c['row_index']}"):
-                        _res = confirm_staff_comment(_c["row_index"])
+                        _res = confirm_staff_comment(_c["row_index"], _c.get("timestamp", ""), _c.get("cust_code", ""))
                         if _res.get("status") == "success":
                             st.toast("確認しました！", icon="✅")
                             time.sleep(1)
@@ -1077,7 +1081,7 @@ def render_tab2_notifications_section(mode_name):
                 st.caption(f"記入者: {c['staff_name']}")
                 st.write(c["comment"])
                 if st.button("✅ 確認しました", key=f"confirm_mgr_notice_{mode_name}_{c['row_index']}"):
-                    res = confirm_staff_comment(c["row_index"])
+                    res = confirm_staff_comment(c["row_index"], c.get("timestamp", ""), c.get("cust_code", ""))
                     if res.get("status") == "success":
                         st.toast("確認しました！", icon="✅")
                         time.sleep(1)
@@ -1113,7 +1117,7 @@ def render_tab1_notifications_section(mode_name):
                 st.caption(f"記入者: {c['staff_name']}")
                 st.write(c["comment"])
                 if st.button("✅ 確認しました", key=f"confirm_applicant_notice_{mode_name}_{c['row_index']}"):
-                    res = confirm_staff_comment(c["row_index"])
+                    res = confirm_staff_comment(c["row_index"], c.get("timestamp", ""), c.get("cust_code", ""))
                     if res.get("status") == "success":
                         st.toast("確認しました！", icon="✅")
                         time.sleep(1)

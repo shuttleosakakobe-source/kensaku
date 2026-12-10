@@ -1584,6 +1584,9 @@ def render_contract_change_tabs():
                             blocks = []
                             preview_records = []
                             page_row_ids = [int(idx) + 2 for idx in chunk.index]
+                            # 💡 GAS側で行ズレ（シートの非表示行・フィルタでCSVの行位置がずれる）を検出・補正
+                            #    できるよう、各行のタイムスタンプ（A列）も一緒に送る
+                            page_row_keys = ["" if pd.isna(v) else str(v) for v in chunk.iloc[:, 0]]
 
                             for slot, base_row in enumerate(CC_PRINT_BASE_ROWS):
                                 rec = build_cc_record(chunk.iloc[slot]) if slot < len(chunk) else None
@@ -1622,6 +1625,7 @@ def render_contract_change_tabs():
                                     if res.get("status") == "success":
                                         st.session_state[pending_key] = {
                                             "row_ids": page_row_ids,
+                                            "row_keys": page_row_keys,
                                             "print_time": datetime.now(JST).strftime("%Y/%m/%d %H:%M:%S"),
                                         }
                                         st.rerun()
@@ -1661,6 +1665,7 @@ def render_contract_change_tabs():
                                         "action": "MARK_PRINTED",
                                         "target_sheet_url": CC_DEST_SHEET_URL,
                                         "row_indices": pending["row_ids"],
+                                        "row_keys": pending.get("row_keys", []),
                                         "print_time": pending["print_time"],
                                         "print_col": CC_COL["print_time"] + 1,
                                     })
