@@ -8,6 +8,7 @@ import hashlib
 import concurrent.futures
 
 from views.maint_common import (
+    self_approval_hidden_mask,
     JST, CUSTOMER_MASTER_CSV, PRINT_SHEET_ID,
     post_to_gas, build_print_pdf_url, read_csv_cached,
     tab_visible, RESTRICTED_TAB_MSG,
@@ -1172,6 +1173,8 @@ def render_product_order_tabs():
                     (~df.iloc[:, 30].isna()) &
                     (~ac_series.isin(["", "申請中", "差戻し", "削除", "業務転記済", "nan"]))
                 ]
+                # 💡 権限者本人の申請（管理職チェック不要）は承認日の17時以降に表示する
+                approved_df = approved_df[~self_approval_hidden_mask(approved_df, 30)]
                 render_section_pending_banner("メンテナンス処理", len(approved_df))
 
                 if approved_df.empty:

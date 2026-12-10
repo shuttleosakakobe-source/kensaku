@@ -452,6 +452,7 @@ def _pending_reasons_from_dfs(df_t, df_d, status_col, check_col, print_col, appl
                 pending_transfer = (
                     (~df_t.iloc[:, status_col].isna()) &
                     (~status_series.isin(["", "申請中", "差戻し", "削除", "業務転記済", "nan"]))
+                    & (~self_approval_hidden_mask(df_t, status_col))
                 )
                 cnt = int(pending_transfer.sum())
                 if cnt:
@@ -800,6 +801,35 @@ def _today_jst_str():
     各タイムスタンプ列は常にYYYY/MM/DD HH:MM:SS形式で保存されているため、
     この文字列で前方一致させれば「当日処理したものだけ」に絞り込める。"""
     return datetime.now(JST).strftime("%Y/%m/%d")
+
+
+SELF_APPROVAL_RELEASE_HOUR = 17
+
+
+def self_approval_hidden_mask(df, status_col):
+    """「権限者本人の申請（再申請）のため管理職チェック不要」で自動承認された行のうち、
+    業務担当（TAB3）にまだ見せない行をTrueにしたマスクを返す。
+    💡 権限者本人の申請は送信した瞬間に承認済みになるため、日中に業務担当の画面へ
+       すぐ出てしまっていた。通常の申請（管理職が夕方に承認）と同じく、
+       承認日の17時以降に業務担当に見えるようにする（17時以降の申請はすぐ見える）。
+    承認日時・承認コメント列は、全モード共通でstatus_signの次・その次の列。"""
+    try:
+        if df is None or df.empty or len(df.columns) <= status_col + 2:
+            return pd.Series([False] * (0 if df is None else len(df)), index=None if df is None else df.index)
+        note = df.iloc[:, status_col + 2].fillna("").astype(str)
+        is_self = note.str.contains("管理職チェック不要", regex=False)
+        if not is_self.any():
+            return pd.Series([False] * len(df), index=df.index)
+        appr = pd.to_datetime(
+            df.iloc[:, status_col + 1].fillna("").astype(str).str.strip(),
+            format="%Y/%m/%d %H:%M:%S", errors="coerce",
+        )
+        release = appr.dt.normalize() + pd.Timedelta(hours=SELF_APPROVAL_RELEASE_HOUR)
+        release = release.where(appr < release, appr)
+        now = pd.Timestamp(datetime.now(JST).replace(tzinfo=None))
+        return (is_self & appr.notna() & (now < release)).fillna(False)
+    except Exception:
+        return pd.Series([False] * len(df), index=df.index)
 
 
 def is_already_transferred(dest_sheet_csv, col, cust_code, timestamp):
@@ -1410,6 +1440,7 @@ def render_tab_header_pending_css(target_csv, dest_csv, status_col, check_col, p
             pending_transfer = (
                 (~df_t.iloc[:, status_col].isna()) &
                 (~status_series.isin(["", "申請中", "差戻し", "削除", "業務転記済", "nan"]))
+                & (~self_approval_hidden_mask(df_t, status_col))
             )
             pending[3] = bool(pending_transfer.any())
     except Exception:
