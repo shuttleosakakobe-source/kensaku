@@ -9,7 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from views.maint_common import (
-    post_to_gas, get_current_role, read_csv_cached,
+    post_to_gas, get_current_role, clear_master_cache,
     CUSTOMER_MASTER_SHEET_URL, CONTRACT_DATA_SHEET_URL,
 )
 
@@ -113,7 +113,7 @@ def _render_replace_section(label, action_name, target_sheet_url, state_key):
         if res.get("status") == "success":
             st.success(f"✅ {label}を反映しました。")
             st.session_state[reset_key] = gen + 1
-            read_csv_cached.clear()
+            clear_master_cache()
             st.rerun()
         elif "timed out" in str(res.get("message", "")).lower() or "timeout" in str(res.get("message", "")).lower():
             st.warning(
