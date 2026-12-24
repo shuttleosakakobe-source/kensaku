@@ -7,6 +7,7 @@ import requests
 import json
 import os
 import re
+import threading
 import time
 import concurrent.futures
 from datetime import timezone, timedelta, datetime, date
@@ -92,11 +93,13 @@ def post_to_gas(payload, timeout=30):
         return {"status": "error", "message": str(e)}
 
 
-# 💡 あまり変わらない参照用データ（顧客マスター・ご契約データ・ルート担当表）は5分間、
-#    申請・処理が進むたびに変わるシートは15秒間だけ覚えておく。
-#    参照用データは1万行を超えて読み込みが重く、以前は15秒ごと、かつ承認・転記などの
-#    操作のたびにも読み直していたため、待ち時間の原因になっていた。
-MASTER_CACHE_SECONDS = 300
+# 💡 参照用データ（顧客マスター・ご契約データ・ルート担当表）は1万行を超えて読み込みが重い。
+#    以前は15秒ごと、かつ承認・転記などの操作のたびに読み直しを待たされていた。
+#    そこで、読み込みから15秒過ぎていたら、画面を待たせずに裏で読み直しておく。
+#    ただし30秒より古いデータは使わず、その場合だけ読み直しが終わるのを待つ
+#    （＝シートを直接直した内容は、30秒ほどでアプリに反映される）。
+MASTER_REFRESH_SECONDS = 15
+MASTER_MAX_AGE_SECONDS = 30
 SHEET_CACHE_SECONDS = 15
 MASTER_CSV_URLS = {CUSTOMER_MASTER_CSV, CONTRACT_DATA_CSV, ROUTE_ROSTER_CSV}
 
@@ -130,18 +133,69 @@ def _read_sheet_csv(url, **kwargs):
     return _fetch_csv(url, **kwargs)
 
 
-@st.cache_data(ttl=MASTER_CACHE_SECONDS)
-def _read_master_csv(url, **kwargs):
-    return _fetch_csv(url, **kwargs)
+class _MasterStore:
+    """参照用データを全利用者で共有して持ち、裏で読み直す入れ物。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._loaded = {}   # キー → (読み込み開始時刻, DataFrame)
+        self._loading = {}  # キー → 読み込み中のFuture
+        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+
+    def _load(self, url, kwargs):
+        # 💡 読み込み中にシートが直された場合に備え、時刻は「開始時点」を記録する
+        started = time.monotonic()
+        return started, _fetch_csv(url, **kwargs)
+
+    def _finish(self, key, future):
+        with self._lock:
+            # 💡 clear()より前に始まった読み込みは、置き換え前の古い内容なので捨てる
+            if self._loading.get(key) is not future:
+                return
+            del self._loading[key]
+            if future.exception() is None:
+                self._loaded[key] = future.result()
+
+    def _refresh_if_old(self, url, kwargs):
+        """必要なら裏で読み直しを始める。戻り値: (今あるデータ, 読み込み中のFuture)"""
+        key = (url, repr(sorted(kwargs.items())))
+        with self._lock:
+            loaded, future = self._loaded.get(key), self._loading.get(key)
+            if future is not None:
+                return loaded, future
+            if loaded is not None and time.monotonic() - loaded[0] <= MASTER_REFRESH_SECONDS:
+                return loaded, None
+            future = self._executor.submit(self._load, url, kwargs)
+            self._loading[key] = future
+        # ロックの外で登録する（既に完了していると、この場で_finishが呼ばれるため）
+        future.add_done_callback(lambda f: self._finish(key, f))
+        return loaded, future
+
+    def warm(self, url, **kwargs):
+        self._refresh_if_old(url, kwargs)
+
+    def get(self, url, **kwargs):
+        loaded, future = self._refresh_if_old(url, kwargs)
+        if loaded is None or time.monotonic() - loaded[0] > MASTER_MAX_AGE_SECONDS:
+            loaded = future.result()  # 読み込みエラーは従来通り呼び出し側へ伝える
+        return loaded[1].copy()
+
+    def clear(self):
+        with self._lock:
+            self._loaded.clear()
+            self._loading.clear()
+
+
+_master_store = _MasterStore()
 
 
 def read_csv_cached(url, **kwargs):
     """Google SheetsのCSVをキャッシュ付きで読み込む共通ヘルパー。
-    参照用データ（MASTER_CSV_URLS）は5分、それ以外は15秒キャッシュする。
+    参照用データ（MASTER_CSV_URLS）は_MasterStore、それ以外は15秒のキャッシュを使う。
     承認・差戻し・削除・転記など自分の操作の直後で確実に最新データが欲しい場合は、
     clear_sheet_cache(操作したシートのCSV URL, ...) を呼んでからこの関数を呼び出す。"""
     if url in MASTER_CSV_URLS:
-        return _read_master_csv(url, **kwargs)
+        return _master_store.get(url, **kwargs)
     return _read_sheet_csv(url, **kwargs)
 
 
@@ -160,18 +214,24 @@ def clear_sheet_cache(*csv_urls):
 
 
 def clear_master_cache():
-    """顧客マスター・ご契約データを画面から置き換えた直後に、5分待たずに反映させる。"""
-    _read_master_csv.clear()
+    """顧客マスター・ご契約データを画面から置き換えた直後に、すぐ反映させる。"""
+    _master_store.clear()
 
 
 def _prefetch_tab_sheets(tab_no, target_csv, dest_csv):
     """タブが使うシートを同時に読み込んでキャッシュに入れておく。
+    申請タブでは、検索ボタンを押す前に参照用データの読み直しも裏で始めておく（待たない）。
     （タブ本体は1枚ずつ順番に読むため、キャッシュが切れた直後は枚数分だけ待たされる）"""
     jobs = {
         1: [(target_csv, {}), (STAFF_COMMENT_CSV, {"header": None})],
         2: [(target_csv, {}), (STAFF_COMMENT_CSV, {"header": None})],
         3: [(target_csv, {}), (dest_csv, {})],
     }.get(tab_no)
+    if tab_no == 1:
+        user_agent = {"User-Agent": "Mozilla/5.0"}
+        _master_store.warm(CUSTOMER_MASTER_CSV, storage_options=user_agent)
+        _master_store.warm(CONTRACT_DATA_CSV, storage_options=user_agent)
+        _master_store.warm(ROUTE_ROSTER_CSV, header=None)
     if not jobs:
         return
 
