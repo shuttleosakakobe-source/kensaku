@@ -12,6 +12,24 @@ export default async function LoginPage() {
   return (
     <main className="login">
       <h1>メンテナンス依頼</h1>
+      {DEMO && (
+        <div className="demo-note">
+          <p>お試し用の画面です。普段のメールアドレスでは入れません。</p>
+          <dl>
+            <dt>メールアドレス</dt>
+            <dd>
+              <ul>
+                <li>shinsei@example.com（申請する人）</li>
+                <li>kanri@example.com（管理職）</li>
+                <li>gyomu@example.com（業務担当）</li>
+                <li>admin@example.com（すべて使える人）</li>
+              </ul>
+            </dd>
+            <dt>パスワード</dt>
+            <dd>demo</dd>
+          </dl>
+        </div>
+      )}
       <ActionForm action={loginAction} className="panel" submitOnEnter>
         <fieldset className="store-choice">
           <legend>店舗</legend>
@@ -36,11 +54,6 @@ export default async function LoginPage() {
         </label>
         <SubmitButton kind="primary">ログイン</SubmitButton>
       </ActionForm>
-      {DEMO && (
-        <p className="hint">
-          お試し用（架空データ）です。shinsei@／kanri@／gyomu@／admin@example.com、パスワードは demo です。
-        </p>
-      )}
     </main>
   );
 }
