@@ -3,7 +3,10 @@ import { parseCsv } from "./csv";
 import { demoPost, demoRead } from "./demo";
 import type { SheetRef } from "./stores";
 
-export const DEMO = process.env.DEMO_MODE === "1";
+/** Vercelのお試し用URL（preview）は、設定を忘れても実際のシートにつながらないよう架空データにする */
+export const DEMO = process.env.DEMO_MODE
+  ? process.env.DEMO_MODE === "1"
+  : process.env.VERCEL_ENV === "preview";
 
 const TTL_MS = 15_000;
 type Entry = { at: number; data: Promise<string[][]> };

@@ -17,6 +17,13 @@ npm test            # 判定と、書き込む列の確認
 
 本番では `.env.example` の `SESSION_SECRET` を設定し、`npm run build && npm start` で起動します。`DEMO_MODE` は設定しません。
 
+## Vercelで公開する
+
+- Root Directory を `web` にする。種類（Next.js）と東京リージョンは `vercel.json` で指定済み。
+- main以外のブランチから作られるお試し用URL（preview）は、自動で架空データになる。実際のシートにつなぐときだけ `DEMO_MODE=0` を設定する。
+- 本番（production）は実際のシートにつながる。`SESSION_SECRET` が必要。
+- 架空データはサーバーのメモリ上にあるため、入力した内容が途中で消えることがある。
+
 ## どこに何があるか
 
 | 場所 | 内容 |
