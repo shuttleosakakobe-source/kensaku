@@ -44,7 +44,8 @@ _READONLY_CSS = """
         color: #31333F !important;
         opacity: 1 !important;
     }
-    div[data-testid="stDialog"] div[data-testid="stWidgetLabel"] p {
+    div[data-testid="stDialog"] [data-testid="stWidgetLabel"],
+    div[data-testid="stDialog"] [data-testid="stWidgetLabel"] * {
         color: #31333F !important;
         opacity: 1 !important;
     }
