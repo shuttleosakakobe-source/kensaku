@@ -27,6 +27,7 @@ from views.maint_common import (
 import pandas as pd
 from views.navi_view import route_navigation_screen
 from views.customer_contract_data_view import customer_contract_data_screen
+from views.reject_detail import show_reject_detail
 
 # 商品発注は他モードと違い列インデックスの辞書（*_COL）を持たないため、生のインデックス
 # （TARGET_SHEET側のステータス列は30列目固定）をここで直接指定する
@@ -58,15 +59,20 @@ MODE_DEFS = [
 ]
 
 
+# 差戻し一覧で一度に表示する件数（1件ごとにボタンを置くため、多すぎると表示が重くなる）
+REJECT_LIST_PAGE_SIZE = 30
+
+
 def render_rejection_overview():
     """管理職・業務担当向け：9モード全てをまとめて見られる「差戻し一覧」。
     各モードのTARGET_SHEETから、差戻し（未処理）・差戻し後に再申請された（再送）・
-    差戻し後に取り下げられた（削除）データを横断的に集めて1つの表に表示する。
+    差戻し後に取り下げられた（削除）データを横断的に集めて一覧表示する。
+    各行の「内容を見る」ボタンで、申請内容と差戻し理由を確認できる。
     「再送」「削除」の判定には、差し戻した管理職名を記録する列（status_col+3,+4）が
     必要で、9モード全てに実装済み（各モードのTAB1「差戻し・再修正」の削除ボタンと
     TAB2の承認・差戻し・削除で、この列を設定／引き継ぎ／クリアしている）。"""
     st.markdown("#### 📋 差戻し一覧（全モード）")
-    st.caption("管理職チェックで差戻しとなった申請を、9モードまとめて確認できます。")
+    st.caption("管理職チェックで差戻しとなった申請を、9モードまとめて確認できます。「内容を見る」を押すと、申請内容と差戻し理由が表示されます。")
 
     status_filter = st.multiselect(
         "状況で絞り込み", ["未処理", "削除", "再送"],
@@ -131,16 +137,52 @@ def render_rejection_overview():
                 "メンテナンス種別": label,
                 "差し戻した管理職": col_rejector.loc[idx],
                 "現在の状況": status_label,
+                "_mode_key": mode_key,
+                "_row": row,
             })
 
     if not records:
         st.info("現在、差戻しデータはありません。")
         return
 
-    result_df = pd.DataFrame(records)
-    result_df["_sort"] = pd.to_datetime(result_df["差戻し日"], errors="coerce")
-    result_df = result_df.sort_values(by="_sort", ascending=False, na_position="last").drop(columns="_sort")
-    st.dataframe(result_df, use_container_width=True, hide_index=True)
+    sort_dates = pd.to_datetime(pd.Series([r["差戻し日"] for r in records]), format="mixed", errors="coerce")
+    order = sort_dates.sort_values(ascending=False, na_position="last", kind="stable").index
+    records = [records[i] for i in order]
+
+    # 💡 絞り込みを変えたら、表示件数は最初の件数に戻す
+    filter_key = (tuple(status_filter), tuple(mode_filter))
+    if st.session_state.get("reject_overview_filter_key") != filter_key:
+        st.session_state["reject_overview_filter_key"] = filter_key
+        st.session_state["reject_overview_limit"] = REJECT_LIST_PAGE_SIZE
+    limit = st.session_state["reject_overview_limit"]
+
+    st.caption(f"{len(records)}件")
+    for rec in records[:limit]:
+        with st.container(border=True):
+            c_info, c_btn = st.columns([4, 1], vertical_alignment="center")
+            # 💡 顧客名などの記号がMarkdownとして解釈されて表示が崩れないようst.textで出す
+            c_info.text(f"{rec['メンテナンス種別']}　{rec['顧客名']}　［{rec['現在の状況']}］")
+            c_info.caption(
+                f"差戻し日: {rec['差戻し日'] or '記録なし'}　"
+                f"担当者: {html.escape(rec['担当者名'])}　"
+                f"差し戻した管理職: {html.escape(rec['差し戻した管理職']) or '記録なし'}"
+            )
+            if c_btn.button(
+                "🔍 内容を見る", use_container_width=True,
+                key=f"reject_detail_{rec['_mode_key']}_{rec['_row'].name}",
+            ):
+                show_reject_detail(
+                    rec["_row"], rec["_mode_key"], rec["メンテナンス種別"], rec["現在の状況"], rec["差戻し日"],
+                )
+
+    if len(records) > limit:
+        def _show_more():
+            st.session_state["reject_overview_limit"] += REJECT_LIST_PAGE_SIZE
+
+        st.button(
+            f"さらに表示（残り{len(records) - limit}件）", on_click=_show_more,
+            use_container_width=True, key="reject_overview_more",
+        )
 
 
 def maintenance_admin_screen():
