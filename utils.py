@@ -1,6 +1,7 @@
 import json
 import time
 import streamlit as st
+import streamlit.components.v1 as components
 
 from data_loader import load_sheet_data
 
@@ -24,6 +25,39 @@ _LOGIN_STORAGE_TTL_SECONDS = 30 * 24 * 60 * 60
 def inject_pwa_blocker():
     """PWAブロック用のJavaScriptスクリプト注入（現状は未使用）"""
     pass
+
+
+def disable_browser_translation():
+    """ブラウザの自動翻訳で日本語が書き換わるのを防ぐ。
+    💡 Streamlitのページは <html lang="en"> 固定のため、Chrome等が「英語のページ」と判断し、
+    元から日本語の画面を翻訳して文言をおかしくしてしまうことがある。ページの言語を日本語にし、
+    翻訳の対象外にする印を付ける。"""
+    components.html(
+        """
+        <script>
+        function mark(doc) {
+            const root = doc.documentElement;
+            root.lang = "ja";
+            root.setAttribute("translate", "no");
+            root.classList.add("notranslate");
+            if (!doc.querySelector('meta[name="google"][content="notranslate"]')) {
+                const meta = doc.createElement("meta");
+                meta.name = "google";
+                meta.content = "notranslate";
+                doc.head.appendChild(meta);
+            }
+        }
+        // Streamlit Cloudではアプリがさらに外側のページに埋め込まれるため、たどれる範囲すべてに付ける
+        let w = window;
+        while (true) {
+            try { mark(w.document); } catch (e) { break; }
+            if (w === w.parent) break;
+            w = w.parent;
+        }
+        </script>
+        """,
+        height=0,
+    )
 
 
 def _get_local_storage():
