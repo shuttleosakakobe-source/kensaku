@@ -7,6 +7,7 @@ import requests
 import json
 import os
 import re
+import threading
 import time
 import concurrent.futures
 from datetime import timezone, timedelta, datetime, date
@@ -92,14 +93,19 @@ def post_to_gas(payload, timeout=30):
         return {"status": "error", "message": str(e)}
 
 
-@st.cache_data(ttl=15)
-def read_csv_cached(url, **kwargs):
-    """Google SheetsのCSVをキャッシュ付きで読み込む共通ヘルパー。
-    同じURLへの読み込みが短時間に何度も走らないよう、既定で15秒キャッシュする
-    （各画面が毎回 st.cache_data.clear() でアプリ全体のキャッシュを巻き添えにして
-    いたのを、この関数専用のキャッシュに置き換えることで解消する）。
-    承認・差戻し・削除・転記など自分の操作の直後で確実に最新データが欲しい場合は、
-    read_csv_cached.clear() を呼んでからこの関数を呼び出す。
+# 💡 参照用データ（顧客マスター・ご契約データ・ルート担当表）は1万行を超えて読み込みが重い。
+#    以前は15秒ごと、かつ承認・転記などの操作のたびに読み直しを待たされていた。
+#    そこで、読み込みから15秒過ぎていたら、画面を待たせずに裏で読み直しておく。
+#    ただし30秒より古いデータは使わず、その場合だけ読み直しが終わるのを待つ
+#    （＝シートを直接直した内容は、30秒ほどでアプリに反映される）。
+MASTER_REFRESH_SECONDS = 15
+MASTER_MAX_AGE_SECONDS = 30
+SHEET_CACHE_SECONDS = 15
+MASTER_CSV_URLS = {CUSTOMER_MASTER_CSV, CONTRACT_DATA_CSV, ROUTE_ROSTER_CSV}
+
+
+def _fetch_csv(url, **kwargs):
+    """Google SheetsのCSVを取得してDataFrameにする（キャッシュなしの本体）。
     💡 pd.read_csv(url)はタイムアウトを指定できず、通信状況が悪いとリクエストが
     ハングしたまま返ってこなくなり、画面が「読み込み中」のまま固まって見える
     原因になっていた。requests.getで明示的にタイムアウトを設定してから
@@ -120,6 +126,159 @@ def read_csv_cached(url, **kwargs):
     response.raise_for_status()
     kwargs.setdefault("keep_default_na", False)
     return pd.read_csv(io.StringIO(response.text), dtype=str, **kwargs)
+
+
+@st.cache_data(ttl=SHEET_CACHE_SECONDS)
+def _read_sheet_csv(url, **kwargs):
+    return _fetch_csv(url, **kwargs)
+
+
+class _MasterStore:
+    """参照用データを全利用者で共有して持ち、裏で読み直す入れ物。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._loaded = {}   # キー → (読み込み開始時刻, DataFrame)
+        self._loading = {}  # キー → 読み込み中のFuture
+        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+
+    def _load(self, url, kwargs):
+        # 💡 読み込み中にシートが直された場合に備え、時刻は「開始時点」を記録する
+        started = time.monotonic()
+        return started, _fetch_csv(url, **kwargs)
+
+    def _finish(self, key, future):
+        with self._lock:
+            # 💡 clear()より前に始まった読み込みは、置き換え前の古い内容なので捨てる
+            if self._loading.get(key) is not future:
+                return
+            del self._loading[key]
+            if future.exception() is None:
+                self._loaded[key] = future.result()
+
+    def _refresh_if_old(self, url, kwargs):
+        """必要なら裏で読み直しを始める。戻り値: (今あるデータ, 読み込み中のFuture)"""
+        key = (url, repr(sorted(kwargs.items())))
+        with self._lock:
+            loaded, future = self._loaded.get(key), self._loading.get(key)
+            if future is not None:
+                return loaded, future
+            if loaded is not None and time.monotonic() - loaded[0] <= MASTER_REFRESH_SECONDS:
+                return loaded, None
+            future = self._executor.submit(self._load, url, kwargs)
+            self._loading[key] = future
+        # ロックの外で登録する（既に完了していると、この場で_finishが呼ばれるため）
+        future.add_done_callback(lambda f: self._finish(key, f))
+        return loaded, future
+
+    def warm(self, url, **kwargs):
+        self._refresh_if_old(url, kwargs)
+
+    def get(self, url, **kwargs):
+        loaded, future = self._refresh_if_old(url, kwargs)
+        if loaded is None or time.monotonic() - loaded[0] > MASTER_MAX_AGE_SECONDS:
+            loaded = future.result()  # 読み込みエラーは従来通り呼び出し側へ伝える
+        return loaded[1].copy()
+
+    def clear(self):
+        with self._lock:
+            self._loaded.clear()
+            self._loading.clear()
+
+
+_master_store = _MasterStore()
+
+
+def read_csv_cached(url, **kwargs):
+    """Google SheetsのCSVをキャッシュ付きで読み込む共通ヘルパー。
+    参照用データ（MASTER_CSV_URLS）は_MasterStore、それ以外は15秒のキャッシュを使う。
+    承認・差戻し・削除・転記など自分の操作の直後で確実に最新データが欲しい場合は、
+    clear_sheet_cache(操作したシートのCSV URL, ...) を呼んでからこの関数を呼び出す。"""
+    if url in MASTER_CSV_URLS:
+        return _master_store.get(url, **kwargs)
+    return _read_sheet_csv(url, **kwargs)
+
+
+def clear_sheet_cache(*csv_urls):
+    """申請・処理シートのキャッシュを消す。URLを渡すとそのシートだけを消す
+    （業務担当コメントのシートは、操作と同時に書き込むことが多いため必ず一緒に消す）。
+    URLを渡さない場合は、申請・処理シートを全て消す。
+    💡 以前は操作のたびに全シート（9モード分＋顧客マスター等）を消していたため、
+    1件処理するごとに約20シートを読み直していた。"""
+    if not csv_urls:
+        _read_sheet_csv.clear()
+        return
+    for url in csv_urls:
+        _read_sheet_csv.clear(url)
+    _read_sheet_csv.clear(STAFF_COMMENT_CSV, header=None)
+
+
+def clear_master_cache():
+    """顧客マスター・ご契約データを画面から置き換えた直後に、すぐ反映させる。"""
+    _master_store.clear()
+
+
+def _prefetch_tab_sheets(tab_no, target_csv, dest_csv):
+    """タブが使うシートを同時に読み込んでキャッシュに入れておく。
+    申請タブでは、検索ボタンを押す前に参照用データの読み直しも裏で始めておく（待たない）。
+    （タブ本体は1枚ずつ順番に読むため、キャッシュが切れた直後は枚数分だけ待たされる）"""
+    jobs = {
+        1: [(target_csv, {}), (STAFF_COMMENT_CSV, {"header": None})],
+        2: [(target_csv, {}), (STAFF_COMMENT_CSV, {"header": None})],
+        3: [(target_csv, {}), (dest_csv, {})],
+    }.get(tab_no)
+    if tab_no == 1:
+        user_agent = {"User-Agent": "Mozilla/5.0"}
+        _master_store.warm(CUSTOMER_MASTER_CSV, storage_options=user_agent)
+        _master_store.warm(CONTRACT_DATA_CSV, storage_options=user_agent)
+        _master_store.warm(ROUTE_ROSTER_CSV, header=None)
+    if not jobs:
+        return
+
+    def _load(job):
+        try:
+            read_csv_cached(job[0], **job[1])
+        except Exception:
+            pass  # 読み込みエラーは、タブ本体が読み込むときに従来通り表示する
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as executor:
+        list(executor.map(_load, jobs))
+
+
+@st.fragment
+def _tab_fragment(tab_no, body, target_csv, dest_csv):
+    _prefetch_tab_sheets(tab_no, target_csv, dest_csv)
+    body()
+
+
+def render_tab_body(mode_key, tab_no, tab, body, target_csv, dest_csv, eager=False):
+    """タブの中身を、そのタブの中だけで動き直す部品（st.fragment）として描画する。
+    💡 以前は、どこか1か所を操作するたびに、見えていないタブも含めた全タブと
+    トップ画面を最初から処理し直していた。
+    - タブ内の入力・ボタン操作では、そのタブだけを処理し直す。
+      申請・承認などの完了時は、従来通りst.rerun()で画面全体を更新する。
+    - まだ開いていないタブは、開かれるまで処理しない（eager=Trueのタブは常に処理する）。
+      一度開いたタブは、同じモードにいる間は描画し続ける
+      （描画をやめると、入力途中のコメント等が消えてしまうため）。"""
+    opened = st.session_state.get("_opened_tabs")
+    if not opened or opened[0] != mode_key:
+        opened = (mode_key, set())
+        st.session_state["_opened_tabs"] = opened
+    # 💡 .openが使えない古いStreamlitでは、従来通り全タブを描画する
+    if eager or getattr(tab, "open", None) is not False:
+        opened[1].add(tab_no)
+    if tab_no in opened[1]:
+        with tab:
+            _tab_fragment(tab_no, body, target_csv, dest_csv)
+
+
+def rerun_tab():
+    """操作したタブの中だけを描画し直す。画面全体の処理中に呼ばれた場合など、
+    タブだけの更新ができないときは画面全体を更新する。"""
+    try:
+        st.rerun(scope="fragment")
+    except st.errors.StreamlitAPIException:
+        st.rerun()
 
 
 def get_anthropic_client():
@@ -386,7 +545,7 @@ def confirm_staff_comment(row_index, row_key="", cust_code=""):
 def _fetch_csv_or_none(csv_url):
     """mode_has_pending_work / get_pending_modes 用のCSV読み込み。
     💡 read_csv_cached と同じキャッシュ（同じ関数・同じ引数）を使うことで、承認・
-    チェック・印刷などの操作後に read_csv_cached.clear() が呼ばれれば、この関数の
+    チェック・印刷などの操作後に clear_sheet_cache() が呼ばれれば、この関数の
     結果も自動的に最新化されるようにしている。
     以前はこの関数専用に別のキャッシュ（60秒）を持っていたため、TAB4でチェックを
     完了した直後でも、メインメニューの「未チェックあり」の赤枠が最大60秒古いままの
@@ -939,7 +1098,7 @@ def render_duplicate_transfer_guard(
         })
         if res.get("status") == "success":
             _clear_pending()
-            read_csv_cached.clear()
+            clear_sheet_cache()
             st.toast("重複していたため、転記せずにこの申請を終了しました。", icon="🗑️")
             time.sleep(1)
             st.rerun()
@@ -984,7 +1143,7 @@ def render_duplicate_transfer_guard(
             })
             if res2.get("status") == "success":
                 _clear_pending()
-                read_csv_cached.clear()
+                clear_sheet_cache()
                 st.toast("既存データを上書きして転記を完了しました。", icon="📝")
                 time.sleep(1)
                 st.rerun()
@@ -1080,7 +1239,7 @@ def render_tab2_own_approvals_section(mode_name, col, target_sheet_csv, target_s
             if c2.button("🗑️ 承認を取り消す", key=f"cancel_approval_{mode_name}_{row_id}"):
                 res = handle_tab2_cancel_approval(row, row_id, col, target_sheet_url, resubmit_action)
                 if res.get("status") == "success":
-                    read_csv_cached.clear()
+                    clear_sheet_cache(target_sheet_csv)
                     st.toast("承認を取り消し、申請中に戻しました。", icon="🗑️")
                     time.sleep(1)
                     st.rerun()
@@ -1224,7 +1383,7 @@ def render_tab3_own_transfers_section(
                     mode_name,
                 )
                 if ok:
-                    read_csv_cached.clear()
+                    clear_sheet_cache(target_sheet_csv, dest_sheet_csv)
                     st.toast("転記を取り消し、転記待ちに戻しました。", icon="🗑️")
                     time.sleep(1)
                     st.rerun()
@@ -1308,7 +1467,7 @@ def render_tab4_own_checks_section(mode_name, col, dest_sheet_csv, dest_sheet_ur
             if c2.button("🗑️ チェックを取り消す", key=f"cancel_check_{mode_name}_{row_id}"):
                 res = handle_tab4_cancel_check(row, row_id, col, dest_sheet_url, update_check_action)
                 if res.get("status") == "success":
-                    read_csv_cached.clear()
+                    clear_sheet_cache(dest_sheet_csv)
                     st.toast("チェックを取り消し、未チェックに戻しました。", icon="🗑️")
                     time.sleep(1)
                     st.rerun()
@@ -1398,7 +1557,7 @@ def render_tab5_own_prints_section(mode_name, col, dest_sheet_csv, dest_sheet_ur
             if c2.button("🔄 印刷済みを解除", key=f"cancel_print_{mode_name}_{row_id}"):
                 res = handle_tab5_cancel_print(row, row_id, col, dest_sheet_url, update_check_action)
                 if res.get("status") == "success":
-                    read_csv_cached.clear()
+                    clear_sheet_cache(dest_sheet_csv)
                     st.toast("印刷済みを解除しました。もう一度印刷対象に表示されます。", icon="🔄")
                     time.sleep(1)
                     st.rerun()

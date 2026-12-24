@@ -10,6 +10,7 @@ from datetime import datetime
 import time
 
 from views.maint_common import (
+    clear_sheet_cache, render_tab_body, rerun_tab,
     self_approval_hidden_mask,
     JST, CUSTOMER_MASTER_CSV, PRINT_SHEET_ID,
     post_to_gas, build_print_pdf_url, read_csv_cached,
@@ -143,7 +144,7 @@ def render_spot_route_change_tabs():
 
         if st.button("🔍 検索する", key="s_tab_search_btn"):
             try:
-                read_csv_cached.clear()
+                clear_sheet_cache(SR_TARGET_SHEET_CSV, SR_DEST_SHEET_CSV)
                 df_search = read_csv_cached(SR_DEST_SHEET_CSV)
             except Exception as e:
                 st.error(f"データ取得エラー: {e}")
@@ -296,8 +297,7 @@ def render_spot_route_change_tabs():
                             st.session_state[f"sr_rbefore{rclear}"] = route_codes[0] if len(route_codes) == 1 else ""
 
                             st.toast("顧客情報を取得しました！", icon="✅")
-                            time.sleep(0.3)
-                            st.rerun()
+                            rerun_tab()
                         else:
                             st.warning("該当する顧客データが見つかりませんでした。")
                     except Exception as e:
@@ -582,8 +582,7 @@ def render_spot_route_change_tabs():
     # TAB 2: 管理職チェック
     # ==========================================
     if 1 in _tab_map:
-        with _tab_map[1]:
-            _tab1_body()
+        render_tab_body("spot_route", 1, _tab_map[1], _tab1_body, SR_TARGET_SHEET_CSV, SR_DEST_SHEET_CSV, eager=True)
     def _tab2_body():
         st.subheader("🔍 管理職チェック")
         render_tab2_notifications_section(SR_MODE_NAME)
@@ -723,8 +722,7 @@ def render_spot_route_change_tabs():
     # TAB 3: 業務担当メンテナンス処理
     # ==========================================
     if 2 in _tab_map:
-        with _tab_map[2]:
-            _tab2_body()
+        render_tab_body("spot_route", 2, _tab_map[2], _tab2_body, SR_TARGET_SHEET_CSV, SR_DEST_SHEET_CSV)
     def _tab3_body():
         st.subheader("🚚 業務担当メンテナンス処理")
         render_tab3_own_transfers_section(
@@ -834,7 +832,7 @@ def render_spot_route_change_tabs():
                                     # 💡 二重クリックや複数人の同時操作で同じ申請がDEST_SHEETに
                                     #    重複登録されるのを防ぐ（印刷時に同じ顧客が複数スロットに
                                     #    表示される不具合の原因だった）。転記直前に最新状態を読み直す。
-                                    read_csv_cached.clear()
+                                    clear_sheet_cache(SR_TARGET_SHEET_CSV, SR_DEST_SHEET_CSV)
                                     clean_base_row = [
                                         "" if pd.isna(row.iloc[i]) else str(row.iloc[i])
                                         for i in range(SR_COL["status_sign"] + 3)
@@ -867,7 +865,7 @@ def render_spot_route_change_tabs():
                                         with st.spinner("業務シートへ転記中..."):
                                             res = post_to_gas(payload)
                                             if res.get("status") == "success":
-                                                read_csv_cached.clear()
+                                                clear_sheet_cache(SR_TARGET_SHEET_CSV, SR_DEST_SHEET_CSV)
                                                 if staff_comment_val.strip():
                                                     send_staff_comment(
                                                         mode_name="単発ルート変更",
@@ -878,7 +876,7 @@ def render_spot_route_change_tabs():
                                                         extra_recipient=mgr_name,
                                                     )
                                                 st.toast("🎉 業務用スプレッドシートへの転記が完了しました！", icon="🎉")
-                                                time.sleep(1.5)
+                                                time.sleep(1)
                                                 st.rerun()
                                             else:
                                                 st.error(f"転記失敗: {res.get('message')}")
@@ -905,7 +903,7 @@ def render_spot_route_change_tabs():
 
                                         res = post_to_gas(payload)
                                         if res.get("status") == "success":
-                                            read_csv_cached.clear()
+                                            clear_sheet_cache(SR_TARGET_SHEET_CSV, SR_DEST_SHEET_CSV)
                                             # 💡 差戻しの場合、申請者本人にも気付けるよう通知する。
                                             applicant_name = _v("applicant")
                                             if applicant_name.strip():
@@ -927,8 +925,7 @@ def render_spot_route_change_tabs():
     # TAB 4: メンテナンスチェック画面
     # ==========================================
     if 3 in _tab_map:
-        with _tab_map[3]:
-            _tab3_body()
+        render_tab_body("spot_route", 3, _tab_map[3], _tab3_body, SR_TARGET_SHEET_CSV, SR_DEST_SHEET_CSV)
     def _tab4_body():
         st.subheader("✅ メンテナンスチェック画面")
         render_tab4_own_checks_section(
@@ -1058,7 +1055,7 @@ def render_spot_route_change_tabs():
 
                                 res = post_to_gas(payload)
                                 if res.get("status") == "success":
-                                    read_csv_cached.clear()
+                                    clear_sheet_cache(SR_TARGET_SHEET_CSV, SR_DEST_SHEET_CSV)
                                     st.toast(f"行 {row_id} のメンテナンスチェックを完了しました！", icon="✅")
                                     time.sleep(1)
                                     st.rerun()
@@ -1077,9 +1074,9 @@ def render_spot_route_change_tabs():
                                         SR_MODE_NAME,
                                     )
                                     if ok:
-                                        read_csv_cached.clear()
+                                        clear_sheet_cache(SR_TARGET_SHEET_CSV, SR_DEST_SHEET_CSV)
                                         st.toast(msg, icon="↩️")
-                                        time.sleep(1.5)
+                                        time.sleep(1)
                                         st.rerun()
                                     else:
                                         st.error(msg)
@@ -1091,8 +1088,7 @@ def render_spot_route_change_tabs():
     # TAB 5: 加盟店別 印刷プレビュー
     # ==========================================
     if 4 in _tab_map:
-        with _tab_map[4]:
-            _tab4_body()
+        render_tab_body("spot_route", 4, _tab_map[4], _tab4_body, SR_TARGET_SHEET_CSV, SR_DEST_SHEET_CSV)
     def _tab5_body():
         st.subheader("🖨️ 加盟店別 印刷")
         render_tab5_own_prints_section(SR_MODE_NAME, SR_COL, SR_DEST_SHEET_CSV, SR_DEST_SHEET_URL, "UPDATE_SPOT_ROUTE_CHECK")
@@ -1283,7 +1279,7 @@ def render_spot_route_change_tabs():
                                     })
                                     if mark_res.get("status") == "success":
                                         del st.session_state[pending_key]
-                                        read_csv_cached.clear()
+                                        clear_sheet_cache(SR_TARGET_SHEET_CSV, SR_DEST_SHEET_CSV)
                                         st.rerun()
                                     else:
                                         st.error(f"印刷済みマークの更新に失敗しました: {mark_res.get('message')}")
@@ -1294,8 +1290,6 @@ def render_spot_route_change_tabs():
         except Exception as e:
             st.error(f"データ読み込みエラー: {e}")
     if 5 in _tab_map:
-        with _tab_map[5]:
-            _tab5_body()
+        render_tab_body("spot_route", 5, _tab_map[5], _tab5_body, SR_TARGET_SHEET_CSV, SR_DEST_SHEET_CSV)
     if 6 in _tab_map:
-        with _tab_map[6]:
-            _tab6_body()
+        render_tab_body("spot_route", 6, _tab_map[6], _tab6_body, SR_TARGET_SHEET_CSV, SR_DEST_SHEET_CSV)
