@@ -1,5 +1,6 @@
 import "server-only";
-import { sheetUrl, STORES, USER_MASTER, type SheetRef, type Store } from "./stores";
+import { findMode, itemKey } from "./modes";
+import { sheetUrl, STORES, USER_MASTER, type ModeKey, type SheetRef, type Store } from "./stores";
 import { jstTimestamp } from "./time";
 
 /**
@@ -34,15 +35,19 @@ function routeContent(i: number, time: string, applicant: string, after: string,
 
 function seedStore(books: Books, store: Store) {
   books.set(keyOf(store.customers), [["加盟店", "顧客コード", "顧客名", "", "加盟店コード"], ...CUSTOMERS]);
-  const contract = (code: string, staff: string, name: string, day: string, weeks: string[]) =>
-    [code, "", "", "", staff, name, day, "", "", "", "", "", ...weeks];
+  const contract = (
+    code: string, staff: string, name: string, day: string, weeks: string[],
+    [product, price, cycle]: [string, string, string],
+  ) => [code, "", "", "", staff, name, day, "", price, "", product, cycle, ...weeks];
   books.set(keyOf(store.contracts), [
     ["顧客コード"],
-    contract("100101", "12", "岡本 京子", "1", ["1", "0", "0", "0"]),
-    contract("100102", "7", "森田 一", "3", ["0", "1", "0", "1"]),
-    contract("100203", "12", "岡本 京子", "4", ["1", "0", "0", "0"]),
-    contract("100204", "7", "森田 一", "2", ["0", "0", "1", "0"]),
-    contract("100999", "15", "西 真琴", "5", ["1", "0", "0", "0"]),
+    contract("100101", "12", "岡本 京子", "1", ["1", "0", "0", "0"], ["M-75", "1100", "4"]),
+    contract("100101", "12", "岡本 京子", "1", ["2", "0", "0", "0"], ["TW-01", "330", "4"]),
+    contract("100102", "7", "森田 一", "3", ["0", "1", "0", "1"], ["M-90", "1430", "2"]),
+    contract("100203", "12", "岡本 京子", "4", ["1", "0", "0", "0"], ["AR-10", "880", "4"]),
+    contract("100204", "7", "森田 一", "2", ["0", "0", "1", "0"], ["M-75", "1100", "4"]),
+    contract("100204", "7", "森田 一", "2", ["0", "0", "3", "0"], ["M-75", "990", "4"]),
+    contract("100999", "15", "西 真琴", "5", ["1", "0", "0", "0"], ["M-75", "1100", "4"]),
   ]);
   books.set(keyOf(store.roster), [
     ["日付", "曜日", "基本ルート", "岡本 京子", "森田 一", "西 真琴"],
@@ -58,6 +63,9 @@ function seedStore(books: Books, store: Store) {
     books.set(keyOf(sheets.target), [["タイムスタンプ"]]);
     books.set(keyOf(sheets.dest), [["タイムスタンプ"]]);
   }
+  for (const [key, pair] of Object.entries(samples())) {
+    seedMode(books, store, key as Exclude<ModeKey, "route">, pair);
+  }
   const nishi: [string, string] = ["15", "西 真琴"];
   books.get(keyOf(store.modes.route.target))?.push(
     [...routeContent(0, daysFromNow(-1, "10:05:12"), "佐藤 申請", "15015", nishi), "申請中"],
@@ -70,6 +78,79 @@ function seedStore(books: Books, store: Store) {
   books.get(keyOf(store.modes.route.dest))?.push(
     [...routeContent(0, daysFromNow(-9, "09:00:00"), "佐藤 申請", "23007", ["7", "森田 一"]), "田中 管理", daysFromNow(-9, "17:00:00"), "", daysFromNow(-8, "09:30:00"), "鈴木 業務", daysFromNow(-8, "10:00:00"), "鈴木 業務", daysFromNow(-8, "11:00:00")],
     [...routeContent(1, daysFromNow(-3, "09:15:00"), "佐藤 申請", "15015", nishi), "田中 管理", daysFromNow(-3, "17:10:00"), "", daysFromNow(-2, "09:30:00"), "鈴木 業務"],
+  );
+}
+
+/** 商品1件目（列名→値）と、そのほかの項目 */
+type Sample = { item?: Record<string, string>; [key: string]: string | Record<string, string> | undefined };
+
+const samples = (): Record<Exclude<ModeKey, "route">, [Sample, Sample]> => ({
+  order: [
+    // 担当表では「11012」の日なので、承認画面に注意が出る
+    { item: { code: "M-75", qty: "2", price: "1100", slip: "有" }, delivery_date: daysFromNow(6), route_code: "14012", delivery_person: "岡本 京子", comment: "入口用の追加です" },
+    { item: { code: "TW-01", qty: "10", price: "330", slip: "無" }, delivery_date: daysFromNow(9), route_code: "32007", delivery_person: "森田 一" },
+  ],
+  sroute: [
+    { route_before: "11012", date_before: daysFromNow(6), route_after: "15015", date_after: daysFromNow(6), reason: "臨時休業のため", contact_person: "店長" },
+    { route_before: "23007", date_before: daysFromNow(6), route_after: "21015", date_after: daysFromNow(9), reason: "院内工事のため", contact_person: "受付 木下" },
+  ],
+  dq: [
+    { item: { code: "M-75", price: "1100", count: "1", change_qty: "3" }, route: "11012", delivery_date: daysFromNow(6), reason: "催事のため", contact_person: "店長" },
+    { item: { code: "M-90", price: "1430", count: "1", change_qty: "2" }, route: "23007", delivery_date: daysFromNow(6), reason: "増設のため", contact_person: "受付 木下" },
+  ],
+  kz: [
+    { item: { code: "TW-01", current_balance: "12", new_balance: "10" }, reason: "棚卸しで差が出たため", contact_person: "店長" },
+    { item: { code: "M-90", current_balance: "2", new_balance: "3" }, reason: "数え直しのため", contact_person: "受付 木下" },
+  ],
+  ps: [
+    { stop_dates: `${daysFromNow(6)}、${daysFromNow(20)}`, next_visit_date: daysFromNow(34), reason: "改装のため", contact_person: "店長" },
+    { stop_dates: daysFromNow(6), next_visit_date: daysFromNow(20), reason: "休診のため", contact_person: "受付 木下" },
+  ],
+  cc: [
+    {
+      item: {
+        before_code: "M-75", before_price: "1100", before_cycle: "4", before_a: "1",
+        after_code: "M-90", after_price: "1430", after_cycle: "4", after_a: "1",
+      },
+      amount_diff: "330", next_visit: daysFromNow(6), reason: "大きいサイズへの変更", contact_person: "店長",
+    },
+    {
+      item: {
+        before_code: "M-90", before_price: "1430", before_cycle: "2", before_b: "1", before_d: "1",
+        after_code: "M-90", after_price: "1430", after_cycle: "4", after_b: "1",
+      },
+      amount_diff: "-1430", next_visit: daysFromNow(9), reason: "交換回数を減らしたい", contact_person: "受付 木下",
+    },
+  ],
+  ot: [
+    { category: "住所・電話番号変更", content: "代表電話の番号が変わりました", contact_person: "店長" },
+    { category: "その他", category_detail: "請求書の宛名", content: "宛名を法人名に変えてほしい", contact_person: "受付 木下" },
+  ],
+  cx: [
+    { base_sales: "1760", reason: "閉店のため", contact_person: "店長", collection_date: daysFromNow(9), collection_route: "11012" },
+    { base_sales: "2860", reason: "移転のため", contact_person: "受付 木下" },
+  ],
+});
+
+/** ルート変更以外は、承認待ち・転記待ち・未チェックの申請を1件ずつ入れておく */
+function seedMode(books: Books, store: Store, key: Exclude<ModeKey, "route">, [first, second]: [Sample, Sample]) {
+  const content = (customer: number, time: string, { item = {}, ...sample }: Sample) => {
+    const [storeName = "", code = "", name = "", , storeCode = ""] = CUSTOMERS[customer] ?? [];
+    const values: Record<string, unknown> = {
+      timestamp: time, applicant: "佐藤 申請", cust_code: code, cust_name: name, store_name: storeName, store_code: storeCode,
+      ...sample,
+      ...Object.fromEntries(Object.entries(item).map(([column, value]) => [itemKey(0, column), value])),
+    };
+    return findMode(key)!.fields.map((f) => String(values[f.key] ?? ""));
+  };
+  const processed = content(0, daysFromNow(-3, "09:15:00"), first);
+  books.get(keyOf(store.modes[key].target))?.push(
+    [...content(0, daysFromNow(-1, "10:20:00"), first), "申請中"],
+    [...content(1, daysFromNow(-2, "14:10:00"), second), "田中 管理", daysFromNow(-1, "17:20:00"), ""],
+    [...processed, "業務転記済"],
+  );
+  books.get(keyOf(store.modes[key].dest))?.push(
+    [...processed, "田中 管理", daysFromNow(-3, "17:10:00"), "", daysFromNow(-2, "09:30:00"), "鈴木 業務"],
   );
 }
 

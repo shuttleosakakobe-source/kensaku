@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
-import { findMode, readyMode } from "@/lib/modes";
+import { findMode } from "@/lib/modes";
 import { TABS, visibleTabs, type TabNo } from "@/lib/roles";
 import { readSheet } from "@/lib/sheets";
 import { pendingCounts, toRows } from "@/lib/workflow";
@@ -25,17 +25,8 @@ export default async function ModePage({
 }) {
   const { mode: key } = await params;
   const user = await requireUser();
-  const def = findMode(key);
-  if (!def) notFound();
-  const mode = readyMode(key);
-  if (!mode) {
-    return (
-      <div className="panel">
-        <h2>{def.label}</h2>
-        <p>この種類は準備中です。これまでのアプリをお使いください。</p>
-      </div>
-    );
-  }
+  const mode = findMode(key);
+  if (!mode) notFound();
 
   const raw = await searchParams;
   const query = Object.fromEntries(

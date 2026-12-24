@@ -87,7 +87,8 @@ export function ActionForm({
 
   return (
     <PendingContext value={pending}>
-      <form className={className} onSubmit={submit} onKeyDown={guardEnter} aria-busy={pending}>
+      {/* 画面の準備が終わる前に押されても、入力内容がURLに載らないようにpostにする */}
+      <form method="post" className={className} onSubmit={submit} onKeyDown={guardEnter} aria-busy={pending}>
         {children}
         {result && !result.ok && !result.announce && (
           <div className="form-error" role="alert">

@@ -14,22 +14,25 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { BulkPanel } from "@/components/bulk-panel";
 import { EditFields, InternalNote, ReadFields } from "@/components/fields";
 import { PrintPage } from "@/components/print-page";
+import { RequestForm } from "@/components/request-form";
 import { RouteRequestForm } from "@/components/route-request-form";
 import type { User } from "@/lib/auth";
-import type { ReadyMode } from "@/lib/modes";
+import { rosterMismatch } from "@/lib/lookups";
+import type { Mode } from "@/lib/modes";
+import { readSheet } from "@/lib/sheets";
 import * as wf from "@/lib/workflow";
 
 export type TabProps = {
   user: User;
-  mode: ReadyMode;
+  mode: Mode;
   target: wf.Row[];
   dest: wf.Row[];
   query: Record<string, string>;
 };
 
 const newestFirst = (rows: wf.Row[]) => rows.toReversed();
-const get = (mode: ReadyMode, row: wf.Row, key: string) => wf.field(mode, row, key);
-const customer = (mode: ReadyMode, row: wf.Row) =>
+const get = (mode: Mode, row: wf.Row, key: string) => wf.field(mode, row, key);
+const customer = (mode: Mode, row: wf.Row) =>
   `${get(mode, row, "cust_name") || "（顧客名なし）"}（${get(mode, row, "cust_code")}）`;
 
 function Empty({ children }: { children: ReactNode }) {
@@ -55,7 +58,7 @@ function RowForm({
   children,
   duplicateChoices,
 }: {
-  mode: ReadyMode;
+  mode: Mode;
   row: wf.Row;
   action: (form: FormData) => Promise<Result>;
   children: ReactNode;
@@ -79,7 +82,7 @@ function UndoList({
   action,
   button,
 }: {
-  mode: ReadyMode;
+  mode: Mode;
   rows: wf.Row[];
   title: string;
   describe: (row: wf.Row) => string;
@@ -109,14 +112,15 @@ function UndoList({
   );
 }
 
-const routeMeta = (mode: ReadyMode, row: wf.Row) => (
-  <>
-    <span className="route">
-      {get(mode, row, "route_before") || "未入力"} → {get(mode, row, "route_after") || "未入力"}
-    </span>
-    <span>訪問 {get(mode, row, "next_visit") || "未入力"}</span>
-  </>
-);
+function Summary({ mode, row }: { mode: Mode; row: wf.Row }) {
+  const [main, ...rest] = mode.summary((key) => get(mode, row, key));
+  return (
+    <>
+      <span className="route">{main}</span>
+      {rest.map((text) => <span key={text}>{text}</span>)}
+    </>
+  );
+}
 
 export function ApplyTab({ user, mode, target }: TabProps) {
   const rows = target.filter((r) => wf.isRejectedOf(mode, r, user.name));
@@ -138,13 +142,28 @@ export function ApplyTab({ user, mode, target }: TabProps) {
           ))}
         </section>
       )}
-      <RouteRequestForm userName={user.name} />
+      {mode.key === "route" ? (
+        <RouteRequestForm userName={user.name} />
+      ) : (
+        <RequestForm modeKey={mode.key} userName={user.name} />
+      )}
     </>
   );
 }
 
-export function ApproveTab({ user, mode, target }: TabProps) {
+export async function ApproveTab({ user, mode, target }: TabProps) {
   const rows = target.filter((r) => wf.isPending(mode, r));
+  const check = rows.length ? mode.rosterCheck : undefined;
+  // 担当表が読めなくても、承認の作業は止めない
+  const roster = check ? await readSheet(user.store.roster).catch(() => []) : [];
+  const mismatch = (row: wf.Row) =>
+    check
+      ? rosterMismatch(roster, {
+          date: get(mode, row, check.date),
+          route: get(mode, row, check.route),
+          staff: get(mode, row, check.staff),
+        })
+      : "";
   const missing = (row: wf.Row) =>
     wf.missingRequired(mode, Object.fromEntries(mode.fields.map((f) => [f.key, get(mode, row, f.key)])));
   return (
@@ -165,7 +184,8 @@ export function ApproveTab({ user, mode, target }: TabProps) {
         />
       )}
       {newestFirst(rows).map((row) => (
-        <Card key={wf.rowRef(row)} row={row} title={customer(mode, row)} meta={<>{routeMeta(mode, row)}<span>{get(mode, row, "applicant")}</span></>}>
+        <Card key={wf.rowRef(row)} row={row} title={customer(mode, row)} meta={<><Summary mode={mode} row={row} /><span>{get(mode, row, "applicant")}</span>{mismatch(row) && <span className="state open">担当表と不一致</span>}</>}>
+          {mismatch(row) && <p className="caution">{mismatch(row)}</p>}
           <RowForm mode={mode} row={row} action={decideRequest}>
             <EditFields mode={mode} row={row} />
             <label className="field">
@@ -198,7 +218,7 @@ export function ProcessTab({ mode, target, dest }: TabProps) {
     <>
       {!rows.length && <Empty>転記待ちの申請はありません。</Empty>}
       {newestFirst(rows).map((row) => (
-        <Card key={wf.rowRef(row)} row={row} title={customer(mode, row)} meta={<>{routeMeta(mode, row)}<span>承認 {get(mode, row, "status")}</span></>}>
+        <Card key={wf.rowRef(row)} row={row} title={customer(mode, row)} meta={<><Summary mode={mode} row={row} /><span>承認 {get(mode, row, "status")}</span></>}>
           <InternalNote note={get(mode, row, "approval_comment")} />
           <ReadFields mode={mode} row={row} />
           <RowForm
@@ -267,7 +287,7 @@ export function CheckTab({ user, mode, dest, query }: TabProps) {
             key={wf.rowRef(row)}
             row={row}
             title={customer(mode, row)}
-            meta={<>{routeMeta(mode, row)}<span>{get(mode, row, "store_name") || "加盟店未設定"}</span>{checked && <span>チェック済み</span>}</>}
+            meta={<><Summary mode={mode} row={row} /><span>{get(mode, row, "store_name") || "加盟店未設定"}</span>{checked && <span>チェック済み</span>}</>}
           >
             <InternalNote note={get(mode, row, "approval_comment")} />
             <ReadFields
@@ -397,7 +417,7 @@ export function SearchTab({ mode, dest, query }: TabProps) {
       </form>
       {searched && <p className="hint">{found.length ? `${found.length}件見つかりました。` : "条件に合う申請はありませんでした。"}</p>}
       {found.map((row) => (
-        <Card key={wf.rowRef(row)} row={row} title={customer(mode, row)} meta={<>{routeMeta(mode, row)}<span>申請 {get(mode, row, "timestamp")}</span></>}>
+        <Card key={wf.rowRef(row)} row={row} title={customer(mode, row)} meta={<><Summary mode={mode} row={row} /><span>申請 {get(mode, row, "timestamp")}</span></>}>
           <ReadFields
             mode={mode}
             row={row}

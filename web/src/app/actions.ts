@@ -4,8 +4,9 @@ import { refresh } from "next/cache";
 import { redirect } from "next/navigation";
 import { login, logout, requireUser, type User } from "@/lib/auth";
 import { confirmNotice, sendNotice, unreadNotices } from "@/lib/comments";
+import { baseSales, contractProducts, type Product } from "@/lib/contract";
 import { currentRoutes, findCustomer, staffNameByCode, visitDates, type CurrentRoute, type Customer } from "@/lib/lookups";
-import { readyMode, type ReadyMode } from "@/lib/modes";
+import { findMode, type Mode } from "@/lib/modes";
 import { canUseTab, isManager, type TabNo } from "@/lib/roles";
 import { postToGas, readSheet, readSheetFresh } from "@/lib/sheets";
 import { isStoreId, sheetUrl } from "@/lib/stores";
@@ -45,17 +46,17 @@ async function run(work: () => Promise<Result>): Promise<Result> {
   return result;
 }
 
-async function open(form: FormData, tab: TabNo): Promise<{ user: User; mode: ReadyMode }> {
+async function open(form: FormData, tab: TabNo): Promise<{ user: User; mode: Mode }> {
   const user = await requireUser();
-  const mode = readyMode(text(form, "mode"));
+  const mode = findMode(text(form, "mode"));
   if (!mode || !canUseTab(user.role, tab)) throw new Problem("この操作を行う権限がありません。");
   return { user, mode };
 }
 
-const sheetsOf = (user: User, mode: ReadyMode) => user.store.modes[mode.key];
-const freshTarget = async (user: User, mode: ReadyMode) =>
+const sheetsOf = (user: User, mode: Mode) => user.store.modes[mode.key];
+const freshTarget = async (user: User, mode: Mode) =>
   wf.toRows(await readSheetFresh(sheetsOf(user, mode).target));
-const freshDest = async (user: User, mode: ReadyMode) =>
+const freshDest = async (user: User, mode: Mode) =>
   wf.toRows(await readSheetFresh(sheetsOf(user, mode).dest));
 
 /** 画面で見ていた行を最新のシートから探し直し、まだ処理してよい状態かを確かめる。 */
@@ -67,7 +68,7 @@ function pick(rows: wf.Row[], ref: string, allowed: (row: wf.Row) => boolean): w
 
 function update(
   user: User,
-  mode: ReadyMode,
+  mode: Mode,
   sheet: "target" | "dest",
   action: string,
   row: wf.Row,
@@ -85,7 +86,7 @@ function update(
 /** 本体の書き込みは済んでいるので、お知らせだけ失敗しても処理全体は成功として扱う。 */
 async function notify(
   user: User,
-  mode: ReadyMode,
+  mode: Mode,
   row: { custCode: string; custName: string },
   to: string,
   comment: string,
@@ -99,17 +100,17 @@ async function notify(
   }
 }
 
-const customerOf = (mode: ReadyMode, row: wf.Row) => ({
+const customerOf = (mode: Mode, row: wf.Row) => ({
   custCode: wf.field(mode, row, "cust_code"),
   custName: wf.field(mode, row, "cust_name"),
 });
 
-function readValues(mode: ReadyMode, form: FormData): Record<string, string> {
+function readValues(mode: Mode, form: FormData): wf.Values {
   return Object.fromEntries(mode.fields.map((f) => [f.key, text(form, f.key)]));
 }
 
-function requireFields(mode: ReadyMode, values: Record<string, string>) {
-  const missing = wf.missingRequired(mode, values);
+function requireFields(mode: Mode, values: wf.Values, checkItems?: boolean) {
+  const missing = wf.missingRequired(mode, values, checkItems);
   if (missing.length) throw new Problem(`${missing.map((m) => `「${m}」`).join("")}を入力してください。`);
 }
 
@@ -139,13 +140,33 @@ export async function logoutAction(): Promise<void> {
 
 // ---- 入力の補助 ----
 
-export async function lookupCustomer(
-  code: string,
-): Promise<{ customer: Customer; routes: CurrentRoute[] } | null> {
+export type CustomerInfo = {
+  customer: Customer;
+  routes: CurrentRoute[];
+  products: Product[];
+  baseSales: string;
+};
+
+export async function lookupCustomer(code: string): Promise<CustomerInfo | null> {
   const { store } = await requireUser();
   const [master, contracts] = await Promise.all([readSheet(store.customers), readSheet(store.contracts)]);
   const customer = findCustomer(master, code.trim());
-  return customer ? { customer, routes: currentRoutes(contracts, customer.code) } : null;
+  if (!customer) return null;
+  const products = contractProducts(contracts, customer.code);
+  return { customer, routes: currentRoutes(contracts, customer.code), products, baseSales: baseSales(products) };
+}
+
+/** 同じ顧客の、業務シートに転記済みの申請（新しい順に10件まで） */
+export async function lookupPastRequests(modeKey: string, code: string): Promise<wf.Values[]> {
+  const user = await requireUser();
+  const mode = findMode(modeKey);
+  if (!mode?.items?.copyPast || !canUseTab(user.role, 1) || !code.trim()) return [];
+  return wf
+    .toRows(await readSheet(user.store.modes[mode.key].dest))
+    .filter((r) => wf.field(mode, r, "cust_code") === code.trim())
+    .slice(-10)
+    .reverse()
+    .map((r) => Object.fromEntries(mode.fields.map((f) => [f.key, wf.field(mode, r, f.key)])));
 }
 
 export async function lookupStaffName(code: string): Promise<string> {
@@ -163,8 +184,8 @@ export async function lookupVisitDates(routes: string[]): Promise<string[]> {
 export async function submitRequest(form: FormData): Promise<Result> {
   return run(async () => {
     const { user, mode } = await open(form, 1);
-    const values = readValues(mode, form);
-    requireFields(mode, values);
+    const values = wf.submittedValues(mode, readValues(mode, form));
+    requireFields(mode, values, true);
     if (!values.applicant) values.applicant = user.name;
     const selfApprove = isManager(user.role);
     await postToGas(user.store.gasUrl, {
@@ -191,7 +212,7 @@ export async function reviseRequest(form: FormData): Promise<Result> {
       return done(`申請を取り下げました。${warn}`);
     }
 
-    const values = readValues(mode, form);
+    const values = wf.revisedValues(mode, row, readValues(mode, form));
     requireFields(mode, values);
     if (!values.applicant) values.applicant = user.name;
     const updated = wf.resubmittedRow(mode, row, values, { selfApprove: isManager(user.role), now });
@@ -210,7 +231,7 @@ export async function decideRequest(form: FormData): Promise<Result> {
     const intent = text(form, "intent");
     if (intent !== "approve" && intent !== "reject" && intent !== "remove") throw new Problem("操作を選んでください。");
     const row = pick(await freshTarget(user, mode), text(form, "ref"), (r) => wf.isPending(mode, r));
-    const values = readValues(mode, form);
+    const values = wf.revisedValues(mode, row, readValues(mode, form));
     if (intent === "approve") requireFields(mode, values);
     const note = text(form, "note");
     const updated = wf.decidedRow(mode, row, values, { decision: intent, by: user.name, note, now: jstTimestamp() });
@@ -341,7 +362,7 @@ export async function processRequest(form: FormData): Promise<Result> {
 
 async function returnToEarlierStep(
   user: User,
-  mode: ReadyMode,
+  mode: Mode,
   row: wf.Row,
   to: "業務担当" | "申請者",
   reason: string,
@@ -411,7 +432,7 @@ export async function cancelCheck(form: FormData): Promise<Result> {
 
 // ---- 印刷 ----
 
-async function pickPrintRows(user: User, mode: ReadyMode, form: FormData): Promise<wf.Row[]> {
+async function pickPrintRows(user: User, mode: Mode, form: FormData): Promise<wf.Row[]> {
   const refs = form.getAll("refs").map(String);
   if (!refs.length || refs.length > mode.print.baseRows.length) throw new Stale();
   const rows = await freshDest(user, mode);
@@ -423,17 +444,21 @@ export async function preparePrint(form: FormData): Promise<Result> {
     const { user, mode } = await open(form, 5);
     const rows = await pickPrintRows(user, mode, form);
     const storeName = wf.field(mode, rows[0]!, "store_name");
+    const title = `${storeName || "未設定の加盟店"} 様`;
+    const { baseRows, storeCell, cells } = mode.print;
     await postToGas(user.store.gasUrl, {
       action: "SYNC_PRINT_STORE_DATA",
       print_sheet_url: sheetUrl(sheetsOf(user, mode).print),
       store_name: storeName,
-      c1_value: `${storeName || "未設定の加盟店"} 様`,
+      ...(storeCell === "C1" ? { c1_value: title } : { header_cells: [{ cell: storeCell, value: title }] }),
       // 使わない枠も空で送り、前に印刷した内容が残らないようにする
-      blocks: mode.print.baseRows.map((start, i) => {
+      blocks: baseRows.map((start, i) => {
         const row = rows[i];
         return {
           start_row: start,
-          cells: mode.print.cells((key) => (row ? wf.field(mode, row, key) : "")),
+          cells: row
+            ? cells((key) => wf.field(mode, row, key))
+            : cells(() => "").map((c) => ({ ...c, value: "" })),
         };
       }),
     });

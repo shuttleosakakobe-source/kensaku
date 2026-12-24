@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { parseCsv } from "@/lib/csv";
-import { currentRoutes, findCustomer, visitDates } from "@/lib/lookups";
-import { MODES, readyMode } from "@/lib/modes";
+import { baseSales, contractCount, contractProducts, formatYen, monthlyAmount, productLabels, wholeYen } from "@/lib/contract";
+import { currentRoutes, findCustomer, rosterMismatch, visitDates } from "@/lib/lookups";
+import { MODES, findMode } from "@/lib/modes";
 import { canUseTab, normalizeRole, visibleTabs } from "@/lib/roles";
 import { jstTimestamp } from "@/lib/time";
 import * as wf from "@/lib/workflow";
 
-const mode = readyMode("route")!;
+const mode = findMode("route")!;
 const at = (iso: string) => new Date(`${iso}+09:00`);
 const content = ["2026/12/20 10:00:00", "佐藤", "100101", "喫茶", "店", "2201", "11012", "12", "岡本", "15015", "15", "西", "2027/01/05", "申請者の声", "理由", "店長"];
 const row = (...state: string[]): wf.Row => ({ rowId: 5, cells: [...content, ...state] });
@@ -133,7 +134,82 @@ it("日本時間で書き込む", () => {
   expect(jstTimestamp(new Date("2026-12-22T15:00:00Z"))).toBe("2026/12/23 00:00:00");
 });
 
-it("どの種類も、状態の列がほかと重ならない位置にある", () => {
-  expect(mode.fields).toHaveLength(mode.statusCol);
+it("どの種類も、申請内容の項目数と状態の列の位置が一致する", () => {
   expect(MODES).toHaveLength(9);
+  for (const m of MODES) {
+    expect([m.key, m.fields.length]).toEqual([m.key, m.statusCol]);
+    expect(new Set(m.fields.map((f) => f.key)).size).toBe(m.fields.length);
+  }
+});
+
+describe("商品のある申請", () => {
+  const order = findMode("order")!;
+  const cc = findMode("cc")!;
+  const filled = (m: typeof order, more: wf.Values) => ({
+    ...Object.fromEntries(m.fields.filter((f) => f.required).map((f) => [f.key, "x"])),
+    ...more,
+  });
+
+  it("商品記号を入れた行だけ、残りの項目も必須になる", () => {
+    expect(wf.missingRequired(order, filled(order, {}))).toEqual([]);
+    expect(wf.missingRequired(order, filled(order, { item2_code: "M-75", item2_qty: "1" }))).toEqual(["商品2の単価", "商品2の伝票出力"]);
+    expect(wf.missingRequired(order, filled(order, { item1_qty: "1" }))).toContain("商品1の商品コード");
+  });
+  it("契約内容変更は、A〜D週のどれかが必要。「0」も入力とみなす", () => {
+    const side = { item1_after_code: "M-75", item1_after_price: "100", item1_after_cycle: "4" };
+    expect(wf.missingRequired(cc, filled(cc, side), true)).toEqual(["商品1の変更後契約数（A〜D週のどれか）"]);
+    expect(wf.missingRequired(cc, filled(cc, { ...side, item1_after_c: "0" }), true)).toEqual([]);
+  });
+  it("増減金額はサーバーで計算し、送られてきた値は使わない", () => {
+    const values = wf.submittedValues(cc, {
+      item1_before_price: "1100", item1_before_cycle: "4", item1_before_a: "1",
+      item1_after_price: "1430", item1_after_cycle: "2", item1_after_a: "1", item1_after_c: "1",
+      amount_diff: "999",
+    });
+    expect(values.amount_diff).toBe("1760");
+  });
+  it("商品発注以外は、差戻しの修正や承認で商品を書き換えられない", () => {
+    const cells = cc.fields.map((f) => (f.key === "item1_after_code" ? "M-90" : ""));
+    const revised = wf.revisedValues(cc, { rowId: 2, cells }, { item1_after_code: "改変", reason: "新しい理由" });
+    expect([revised.item1_after_code, revised.reason]).toEqual(["M-90", "新しい理由"]);
+    const editable = wf.revisedValues(order, { rowId: 2, cells: order.fields.map(() => "") }, { item1_code: "M-75" });
+    expect(editable.item1_code).toBe("M-75");
+  });
+  it("種別が「その他」でなければ、その他の内容は保存しない", () => {
+    const ot = findMode("ot")!;
+    expect(wf.submittedValues(ot, { category: "コメント", category_detail: "残り" }).category_detail).toBe("");
+    expect(wf.submittedValues(ot, { category: "その他", category_detail: "宛名" }).category_detail).toBe("宛名");
+  });
+});
+
+describe("契約の商品と金額", () => {
+  const line = (code: string, price: string, cycle: string, weeks: string[]) => ["A1", "", "", "", "", "", "", "", price, "", code, cycle, ...weeks];
+  const products = contractProducts(
+    [["見出し"], line("M-75", "1100", "4", ["1", "0", "2", "0"]), line("M-75", "990", "2", ["1", "", "1", ""]), line("", "5", "4", ["1"])],
+    "A1",
+  );
+  it("記号の無い行を除き、同じ記号が重なるときだけ内訳を添える", () => {
+    expect(productLabels(products)).toEqual(["M-75（単価1100/周期4/A1B0C2D0）", "M-75（単価990/周期2/A1B-C1D-）"]);
+    expect(productLabels(products.slice(0, 1))).toEqual(["M-75"]);
+  });
+  it("契約数・月額・基礎売上", () => {
+    expect(contractCount(["1", "", "1", ""])).toBe("1");
+    expect(contractCount(["1", "0", "2", "0"])).toBe("3");
+    expect(contractCount(["0", "", "", ""])).toBe("0");
+    expect(contractCount(["", "", "", ""])).toBe("");
+    expect(monthlyAmount(products[0]!)).toBe(3300);
+    expect(monthlyAmount({ price: "1,200", cycle: "0", weeks: ["1"] })).toBe(0);
+    expect(baseSales(products)).toBe("5283");
+    expect([wholeYen(0.5), wholeYen(1.5), wholeYen(-0.4)]).toEqual(["0", "2", "0"]);
+    expect([formatYen("-1234"), formatYen(""), formatYen("未定")]).toEqual(["-1,234円", "", "未定"]);
+  });
+});
+
+it("担当表と違うルートの発注だけに注意を出す", () => {
+  const roster = [["日付", "曜日", "基本", "岡本"], ["1/5", "", "", "14007"], ["1/6", "", "", ""]];
+  const check = (date: string, route: string, staff = "岡本") => rosterMismatch(roster, { date, route, staff });
+  expect(check("2027/01/05", "14007")).toBe("");
+  expect(check("2027/01/05", "11007")).toContain("「14007」");
+  expect(check("2027/01/06", "14007")).toContain("割り当てがありません");
+  expect(check("2027/01/07", "14007") + check("2027/01/05", "1", "別の人")).toBe("");
 });

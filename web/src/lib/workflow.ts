@@ -1,4 +1,4 @@
-import type { ModeDef, ReadyMode } from "./modes";
+import { contractTotals, ITEM_COUNT, itemKey, type Field, type Mode } from "./modes";
 import { isManager, isOperator, type TabNo } from "./roles";
 import { isSameDay, jstTimestamp, normalizeDateTime } from "./time";
 
@@ -37,10 +37,10 @@ export type Row = { rowId: number; cells: string[] };
 
 /** 右端の列がすべて空だとCSVでは列ごと省略されるため、必ずこの関数を通して読む。 */
 export const cellAt = (row: Row, index: number) => (row.cells[index] ?? "").trim();
-export const state = (mode: ModeDef, row: Row, key: StateKey) =>
+export const state = (mode: Mode, row: Row, key: StateKey) =>
   cellAt(row, mode.statusCol + OFFSET[key]);
 
-export function field(mode: ReadyMode, row: Row, key: string): string {
+export function field(mode: Mode, row: Row, key: string): string {
   if (key in OFFSET) return state(mode, row, key as StateKey);
   const index = mode.fields.findIndex((f) => f.key === key);
   if (index < 0) throw new Error(`不明な項目: ${key}`);
@@ -78,21 +78,21 @@ export function findByRef(rows: Row[], ref: string): Row | undefined {
 
 // ---- 状態の判定 ----
 
-export const isPending = (mode: ModeDef, row: Row) => state(mode, row, "status") === STATUS.pending;
+export const isPending = (mode: Mode, row: Row) => state(mode, row, "status") === STATUS.pending;
 
-export const isRejectedOf = (mode: ModeDef, row: Row, userName: string) =>
+export const isRejectedOf = (mode: Mode, row: Row, userName: string) =>
   state(mode, row, "status") === STATUS.rejected &&
   userName !== "" &&
   cellAt(row, COL.applicant) === userName;
 
 /** 承認済みで、まだ業務担当に転記されていない（状態の列に承認者名が入っている） */
-export function isApproved(mode: ModeDef, row: Row): boolean {
+export function isApproved(mode: Mode, row: Row): boolean {
   const s = state(mode, row, "status");
   return s !== "" && !(Object.values(STATUS) as string[]).includes(s);
 }
 
 /** 権限者本人の申請は、承認日の17時まで業務担当には見せない。 */
-export function isHeldUntilEvening(mode: ModeDef, row: Row, now = new Date()): boolean {
+export function isHeldUntilEvening(mode: Mode, row: Row, now = new Date()): boolean {
   if (!state(mode, row, "approval_comment").includes("管理職チェック不要")) return false;
   const approved = normalizeDateTime(state(mode, row, "approval_time"));
   if (!approved) return false;
@@ -100,28 +100,28 @@ export function isHeldUntilEvening(mode: ModeDef, row: Row, now = new Date()): b
   return approved < release && jstTimestamp(now) < release;
 }
 
-export const isTransferable = (mode: ModeDef, row: Row, now = new Date()) =>
+export const isTransferable = (mode: Mode, row: Row, now = new Date()) =>
   isApproved(mode, row) && !isHeldUntilEvening(mode, row, now);
 
-export const isUnchecked = (mode: ModeDef, row: Row) => state(mode, row, "check_time") === "";
+export const isUnchecked = (mode: Mode, row: Row) => state(mode, row, "check_time") === "";
 
-export const isPrintable = (mode: ModeDef, row: Row) =>
+export const isPrintable = (mode: Mode, row: Row) =>
   !isUnchecked(mode, row) && state(mode, row, "print_time") === "";
 
 // 取り消しは、古い処理を誤って戻さないよう当日分だけに限る
-export const canCancelApproval = (mode: ModeDef, row: Row, now = new Date()) =>
+export const canCancelApproval = (mode: Mode, row: Row, now = new Date()) =>
   isApproved(mode, row) && isSameDay(state(mode, row, "approval_time"), now);
-export const canCancelTransfer = (mode: ModeDef, row: Row, now = new Date()) =>
+export const canCancelTransfer = (mode: Mode, row: Row, now = new Date()) =>
   isUnchecked(mode, row) && isSameDay(state(mode, row, "process_time"), now);
-export const canCancelCheck = (mode: ModeDef, row: Row, now = new Date()) =>
+export const canCancelCheck = (mode: Mode, row: Row, now = new Date()) =>
   isPrintable(mode, row) && isSameDay(state(mode, row, "check_time"), now);
-export const canCancelPrint = (mode: ModeDef, row: Row, now = new Date()) =>
+export const canCancelPrint = (mode: Mode, row: Row, now = new Date()) =>
   !state(mode, row, "print_time").includes(NOT_FOR_PRINT) &&
   isSameDay(state(mode, row, "print_time"), now);
 
 /** タブごとに、このユーザーが対応すべき件数 */
 export function pendingCounts(
-  mode: ModeDef,
+  mode: Mode,
   target: Row[],
   dest: Row[],
   user: { name: string; role: string },
@@ -139,16 +139,53 @@ export function pendingCounts(
   return counts;
 }
 
-export function missingRequired(mode: ReadyMode, values: Record<string, string>): string[] {
-  return mode.fields.filter((f) => f.required && !values[f.key]?.trim()).map((f) => f.label);
+export type Values = Record<string, string>;
+
+/** 必須なのに空いている項目の名前。商品は、入力できる場面（checkItems）でだけ確かめる。 */
+export function missingRequired(mode: Mode, values: Values, checkItems = !!mode.items?.editable): string[] {
+  const filled = (key: string) => !!values[key]?.trim();
+  const missing = mode.fields.filter((f) => f.required && !filled(f.key)).map((f) => f.label);
+  if (!mode.items || !checkItems) return missing;
+  for (let i = 0; i < ITEM_COUNT; i++) {
+    for (const group of mode.items.groups) {
+      const name = `商品${i + 1}の${group.title ?? ""}`;
+      const has = (column: string) => filled(itemKey(i, column));
+      if (!group.columns.some((c) => has(c.key))) continue;
+      const [code, ...rest] = group.columns;
+      if (!has(code!.key)) missing.push(`${name}${code!.label}`);
+      missing.push(...rest.filter((c) => c.required && !has(c.key)).map((c) => `${name}${c.label}`));
+      if (group.weeks && !group.weeks.some(has)) missing.push(`${name}契約数（A〜D週のどれか）`);
+    }
+  }
+  return missing;
 }
+
+/** 新規申請で保存する値。使わない項目を空にし、計算で決まる項目を埋める。 */
+export function submittedValues(mode: Mode, input: Values): Values {
+  const values = { ...input };
+  for (const { key, onlyWhen } of mode.fields) {
+    if (onlyWhen && values[onlyWhen.key] !== onlyWhen.is) values[key] = "";
+  }
+  if (mode.key === "cc") values.amount_diff = contractTotals((key) => values[key] ?? "").diff;
+  return values;
+}
+
+/** 申請したあとは書き換えられない項目 */
+export const isLocked = (mode: Mode, f: Field) =>
+  f.key === "timestamp" || !!f.computed || (!!f.item && !mode.items?.editable);
+
+/** 差戻しの修正・管理職チェックで保存する値。書き換えられない項目は、シートにある値を使う。 */
+export const revisedValues = (mode: Mode, row: Row, input: Values): Values =>
+  Object.fromEntries(
+    mode.fields.map((f) => [f.key, isLocked(mode, f) ? field(mode, row, f.key) : (input[f.key] ?? "")]),
+  );
 
 // ---- シートに書き込む行の組み立て ----
 
 const pad = (cells: string[], width: number) =>
   Array.from({ length: Math.max(width, cells.length) }, (_, i) => cells[i] ?? "");
 
-function withState(mode: ModeDef, cells: string[], values: Partial<Record<StateKey, string>>): string[] {
+function withState(mode: Mode, cells: string[], values: Partial<Record<StateKey, string>>): string[] {
   const last = Math.max(...Object.keys(values).map((k) => OFFSET[k as StateKey]));
   const next = pad(cells, mode.statusCol + last + 1);
   for (const [key, value] of Object.entries(values)) {
@@ -158,15 +195,15 @@ function withState(mode: ModeDef, cells: string[], values: Partial<Record<StateK
 }
 
 /** 申請・承認シートで使う範囲（申請内容〜差戻し日）だけに切りそろえる */
-const targetCells = (mode: ModeDef, row: Row) =>
+const targetCells = (mode: Mode, row: Row) =>
   pad(row.cells, mode.statusCol + 5).slice(0, mode.statusCol + 5);
 
-export const contentCells = (mode: ReadyMode, values: Record<string, string>) =>
+export const contentCells = (mode: Mode, values: Values) =>
   mode.fields.map((f) => (values[f.key] ?? "").trim());
 
 export function submittedRow(
-  mode: ReadyMode,
-  values: Record<string, string>,
+  mode: Mode,
+  values: Values,
   opts: { selfApprove: boolean; now: string },
 ): string[] {
   const cells = contentCells(mode, { ...values, timestamp: opts.now });
@@ -180,9 +217,9 @@ export function submittedRow(
 }
 
 export function resubmittedRow(
-  mode: ReadyMode,
+  mode: Mode,
   row: Row,
-  values: Record<string, string>,
+  values: Values,
   opts: { selfApprove: boolean; now: string },
 ): string[] {
   const cells = contentCells(mode, { ...values, timestamp: field(mode, row, "timestamp") });
@@ -208,7 +245,7 @@ export function resubmittedRow(
   );
 }
 
-export function withdrawnRow(mode: ReadyMode, row: Row, now: string): string[] {
+export function withdrawnRow(mode: Mode, row: Row, now: string): string[] {
   return withState(mode, targetCells(mode, row), {
     status: STATUS.removed,
     approval_time: now,
@@ -217,9 +254,9 @@ export function withdrawnRow(mode: ReadyMode, row: Row, now: string): string[] {
 }
 
 export function decidedRow(
-  mode: ReadyMode,
+  mode: Mode,
   row: Row,
-  values: Record<string, string>,
+  values: Values,
   opts: { decision: "approve" | "reject" | "remove"; by: string; note: string; now: string },
 ): string[] {
   const cells = contentCells(mode, { ...values, timestamp: field(mode, row, "timestamp") });
@@ -233,7 +270,7 @@ export function decidedRow(
   });
 }
 
-export const reopenedRow = (mode: ReadyMode, row: Row) =>
+export const reopenedRow = (mode: Mode, row: Row) =>
   withState(mode, targetCells(mode, row), {
     status: STATUS.pending,
     approval_time: "",
@@ -245,7 +282,7 @@ export const reopenedRow = (mode: ReadyMode, row: Row) =>
 const appendNote = (current: string, note: string) => (current ? `${current}\n${note}` : note);
 
 export function transferRow(
-  mode: ReadyMode,
+  mode: Mode,
   row: Row,
   opts: { by: string; note: string; now: string },
 ): string[] {
@@ -259,14 +296,14 @@ export function transferRow(
 }
 
 /** 転記済みの行を上書きするとき。前回のチェック・印刷の印を消して、もう一度チェック対象に戻す。 */
-export const overwriteRow = (mode: ReadyMode, transfer: string[]) =>
+export const overwriteRow = (mode: Mode, transfer: string[]) =>
   withState(mode, transfer, { check_time: "", check_user: "", print_time: "" });
 
-export const closedAsTransferredRow = (mode: ReadyMode, row: Row) =>
+export const closedAsTransferredRow = (mode: Mode, row: Row) =>
   withState(mode, row.cells, { status: STATUS.transferred });
 
 export const operatorRejectedRow = (
-  mode: ReadyMode,
+  mode: Mode,
   row: Row,
   opts: { by: string; reason: string; now: string },
 ) =>
@@ -279,7 +316,7 @@ export const operatorRejectedRow = (
   });
 
 /** チェック画面から業務担当へ戻す：元の承認者名を書き戻して、転記待ちに復帰させる */
-export const backToOperatorRow = (mode: ReadyMode, target: Row, dest: Row, reason: string) =>
+export const backToOperatorRow = (mode: Mode, target: Row, dest: Row, reason: string) =>
   withState(mode, targetCells(mode, target), {
     status: state(mode, dest, "status"),
     approval_comment: appendNote(
@@ -288,17 +325,17 @@ export const backToOperatorRow = (mode: ReadyMode, target: Row, dest: Row, reaso
     ),
   });
 
-export const checkedRow = (mode: ReadyMode, row: Row, opts: { by: string; now: string }) =>
+export const checkedRow = (mode: Mode, row: Row, opts: { by: string; now: string }) =>
   withState(mode, row.cells, { check_time: opts.now, check_user: opts.by });
 
-export const uncheckedRow = (mode: ReadyMode, row: Row) =>
+export const uncheckedRow = (mode: Mode, row: Row) =>
   withState(mode, row.cells, { check_time: "", check_user: "" });
 
-export const unprintedRow = (mode: ReadyMode, row: Row) =>
+export const unprintedRow = (mode: Mode, row: Row) =>
   withState(mode, row.cells, { print_time: "" });
 
 export const returnedDestRow = (
-  mode: ReadyMode,
+  mode: Mode,
   row: Row,
   opts: { to: string; reason: string; now: string },
 ) =>
@@ -327,7 +364,7 @@ export type Rejection = {
   status: "未処理" | "再送" | "削除";
 };
 
-export function rejections(mode: ModeDef, target: Row[]): Rejection[] {
+export function rejections(mode: Mode, target: Row[]): Rejection[] {
   return target.flatMap((row) => {
     const status = state(mode, row, "status");
     const rejector = state(mode, row, "rejector_name");
@@ -359,7 +396,7 @@ export type SearchQuery = {
   to: string;
 };
 
-export function search(mode: ModeDef, dest: Row[], q: SearchQuery): Row[] {
+export function search(mode: Mode, dest: Row[], q: SearchQuery): Row[] {
   return dest.filter((row) => {
     if (q.code && cellAt(row, COL.cust_code) !== q.code) return false;
     if (q.applicant && !cellAt(row, COL.applicant).includes(q.applicant)) return false;
