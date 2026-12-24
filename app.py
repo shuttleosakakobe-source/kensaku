@@ -6,7 +6,7 @@ sys.path.append(str(Path(__file__).parent))
 
 import streamlit as st
 import os
-from utils import inject_pwa_blocker, set_login_storage, check_session_storage, clear_login_storage, remember_email, get_remembered_email
+from utils import inject_pwa_blocker, disable_browser_translation, set_login_storage, check_session_storage, clear_login_storage, remember_email, get_remembered_email
 from data_loader import load_sheet_data
 from views.maint_view import maintenance_admin_screen
 
@@ -16,6 +16,8 @@ st.set_page_config(
     page_icon="icon.png", 
     layout="wide"
 )
+
+disable_browser_translation()
 
 # --- 2. セッション状態の初期化 ---
 if 'login_status' not in st.session_state: st.session_state.login_status = False
